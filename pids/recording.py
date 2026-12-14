@@ -9,11 +9,13 @@ from __future__ import annotations
 import json
 import struct
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
 BINARY, TEXT, SENT, IMAGE = range(4)   # received bytes, received text, text we sent, a screen picture
+KIND_NAMES = ("binary", "text", "sent", "image")
 _HEAD = struct.Struct("<dBI")          # arrival time, kind, length
 _META = "recording.json"
 
@@ -55,6 +57,35 @@ class Recording:
                     n += 1
                     if limit and n >= limit:
                         return
+
+
+def inspect(recording: Recording, show: int = 12, sample: int = 5000) -> list[str]:
+    """What a recording holds, for when the probe cannot tell: frames by kind and size, then the first few raw.
+
+    The raw bytes are data, so this output stays on site.
+    """
+    sizes = {kind: Counter() for kind in range(len(KIND_NAMES))}
+    first, shown, n = None, [], 0
+    for n, f in enumerate(recording.frames(limit=sample), 1):
+        sizes[f.kind][len(f.data)] += 1
+        first, last = f.t if first is None else first, f.t
+        if len(shown) < show and f.kind != IMAGE:
+            shown.append(f)
+    if not n:
+        return [f"{recording.path} holds no frames"]
+    out = [f"{recording.path}: from {recording.meta.get('source')}; the first {n} frames, over {last - first:.1f} s"]
+    for kind, counts in sizes.items():
+        if counts:
+            common = ", ".join(f"{size} bytes x{times}" for size, times in counts.most_common(6))
+            out.append(f"  {KIND_NAMES[kind]:6s} {sum(counts.values()):6d} frames; commonest sizes {common}")
+    out.append("")
+    for f in shown:
+        head = f"  {f.t - first:8.3f} s  {KIND_NAMES[f.kind]:6s} {len(f.data):7d} bytes  "
+        if f.kind == BINARY:
+            out += [head + f.data[:32].hex(" "), " " * len(head) + "".join(chr(b) if 32 <= b < 127 else "." for b in f.data[:32])]
+        else:
+            out.append(head + repr(f.data[:160].decode("utf-8", "replace")))
+    return out
 
 
 class Writer:

@@ -26,7 +26,8 @@ python build.py
 
 1. **Controller.** Put `pids/` and the `numpy` and `websockets` wheels for its Python in the
    bucket, unpack them into one folder there, and run
-   `python3 -m pids simulate --host 0.0.0.0 --event-every 4 --tcp 9000 --udp <desktop ip>:9001`.
+   `python3 -m pids simulate --host 0.0.0.0 --event-every 4 --station-km 120 --tcp 9000 --udp <desktop ip>:9001`
+   (a station mid-pipeline, its two fibres running opposite ways, as a real one's do).
 2. **Desktop.** Fetch the zip with a signed link on S3's **regional** address
    (`curl.exe --ssl-no-revoke`: an offline machine cannot look up certificate revocation),
    check its SHA-256, and unpack it with `tar -xf`. As administrator, once: a non-admin user

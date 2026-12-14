@@ -26,14 +26,19 @@ Each command writes into `--out` (default `out/<command>`) and has `--help`.
 | 3 | `pids alarms EXPORT.csv` | The alarm list read and profiled, whatever its columns are called. |
 | 4 | `pids har PAGE.har` | Where the waterfall page gets its data, from a browser DevTools export. Its WebSocket frames become a recording, its subscribe messages `sent.json`. |
 | 5 | `pids record ws://HOST/PATH --send out/har/stream-1/sent.json` | The stream, byte for byte, until Ctrl-C. Also `http://` (a page that polls), `tcp://HOST:PORT`, `udp://:PORT`, and `screen` when the stream cannot be reached. `--keep-gb` holds the newest part within a disk budget. |
-| 6 | `pids probe out/recording` | `layout.json` (the frame format, to correct by hand if the pictures look wrong), pictures of the guess, and `format_description.txt`: the format with no value from the data in it, to ask permission to take off site. |
-| 7 | `pids decode out/recording --layout out/probe/layout.json` | The waterfall. For screen pictures: `--box` and `--colorbar` (or `--cmap`) instead of a layout. |
-| 8 | `pids match out/waterfall EXPORT.csv` | A clip of signal per alarm, the distance scale fitted if unknown, how long before each alarm its signal began, and pictures with the alarms ringed. |
+| 6 | `pids probe out/recording` | `layout.json` (the frame format, to correct by hand if the pictures look wrong), pictures of the guess, and `format_description.txt`: the format's sizes, types and field names, no value from the data, to ask permission to take off site. If the probe cannot tell, `pids inspect out/recording` shows the frames raw. |
+| 7 | `pids decode out/recording --layout out/probe/layout.json` | The waterfall. For screen pictures: `--box` and `--colorbar` (or `--cmap`) instead of a layout; run it without them first and it saves a picture to measure them on. |
+| 8 | `pids match out/waterfall EXPORT.csv` | A clip of signal per alarm, each fibre's distance scale fitted from its own alarms (either direction along the chainage), how long before each alarm its signal began, and pictures with the alarms ringed. If nothing matches it says why: the times, or the channel numbers. |
 | 9 | `pids train out/match` | The first model and its report: tested on alarms it never saw, at the line where no genuine alarm is missed. |
 | 10 | `pids live ws://HOST/PATH --layout ... --model ...` | A verdict as each alarm arrives, with the activity, a likelihood and a reason, in `verdicts.csv`. |
 
 `pids picture` draws any window of a waterfall. `pids simulate` runs a stand-in controller,
 for working away from the plant.
+
+When the alarm export is read wrongly (`pids alarms` prints what it took each column to be),
+`--columns '{"verdict": "Status"}'` corrects it on `alarms`, `match` and `live` alike. It
+reads chainage as `12+345`, digit grouping, 12-hour times and verdicts such as
+"Non-Genuine" (a nuisance).
 
 To see the stream with nothing installed: open the waterfall page in Edge, press F12,
 choose Network, tick Preserve log, reload, wait a minute, then export a HAR. That is step 4.
@@ -41,7 +46,9 @@ choose Network, tick Preserve log, reload, wait a minute, then export a HAR. Tha
 ## How a verdict is reached
 
 A clip is the minute of signal before an alarm, 250 m either side of it, measured in
-multiples of the usual noise at each point on the fibre. Eleven features describe it
+multiples of the usual noise at each point on the fibre. A clip with nothing above the noise
+at the alarm's place is kept without being scored: the PIDS saw something there, so if we
+do not, our place or clock is wrong, not the alarm. Eleven features describe it
 (`pids/features.py`): how strong and how wide, whether it travels and how straight, whether
 it strikes and how evenly. A random forest scores the clip from 0 to 1.
 
@@ -54,15 +61,19 @@ acknowledged: the verdict is written beside the alarm.
 ## What has been tested, and what has not
 
 Tested, by `pids selftest` and `tests/`, on Linux and on an offline Windows machine:
-recording over WebSocket, HTTP, TCP and UDP; the probe on five frame formats it was not
-written around (integers and floats, either byte order, compressed, JSON, base64); exact
-decoding; the alarm reader on several export shapes; the distance fit to within 1%; matching,
-training and live verdicts in tens of milliseconds; the screen fallback.
+recording over WebSocket (with a subprotocol too), HTTP, TCP and UDP; the probe on five
+frame formats it was not written around (integers and floats, either byte order,
+compressed, JSON, base64), with other messages mixed in, and two fibres of different
+lengths; exact decoding; the alarm reader on several export shapes; a station's two fibres
+running opposite ways from a chainage far from zero, each fitted to within 1%; matching,
+training and live verdicts in tens of milliseconds; the screen fallback, upright or sideways.
 
 Not tested, because only the plant has them:
 
 - **The real stream.** Every format here is ours. The probe is built for formats it has not
-  seen, and the real one is still the main unknown.
+  seen, and the real one is still the main unknown. Not handled without a code change:
+  frames that hold several lines each, or two quantities interleaved bin by bin; a byte
+  stream (TCP) whose frames differ in size.
 - **A real DevTools export.** `har` is tested against a file built to Chrome's documented
   shape, not one saved from Edge.
 - **Detection quality.** The simulator's signal is a few lines of arithmetic. A model that

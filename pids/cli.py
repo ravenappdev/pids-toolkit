@@ -4,6 +4,7 @@
     alarms     read and profile an alarm list
     har        trace the waterfall page's data in a DevTools export
     record     record a source exactly as it arrives
+    inspect    show a recording's frames raw, when the probe cannot tell what they are
     probe      work out a recording's frame format
     decode     turn a recording into a waterfall
     picture    draw part of a waterfall
@@ -42,6 +43,16 @@ def _source(p) -> None:
     p.add_argument("--insecure", action="store_true", help="accept a certificate no authority signed")
 
 
+def _json(text: str):
+    """JSON given inline or as a file."""
+    return json.loads(Path(text).read_text() if Path(text).is_file() else text)
+
+
+def _alarm_how(a) -> dict:
+    return {"zone_hours": a.zone, "unit": a.unit, "month_first": a.month_first,
+            "columns": _json(a.columns) if a.columns else None}
+
+
 def _how(a) -> dict:
     send = []
     for item in a.send:
@@ -61,8 +72,7 @@ def _doctor(a):
 
 def _alarms(a):
     from . import alarms
-    found, info = alarms.load(a.file, zone_hours=a.zone, unit=a.unit, month_first=a.month_first,
-                              columns=json.loads(Path(a.columns).read_text()) if a.columns else None)
+    found, info = alarms.load(a.file, **_alarm_how(a))
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     lines = alarms.summary(found, info)
@@ -91,11 +101,19 @@ def _record(a):
           f"{totals['gb_per_day']} GB a day at this rate, {totals['reconnects']} reconnects")
 
 
+def _inspect(a):
+    from .recording import Recording, inspect
+    print("\n".join(inspect(Recording(a.recording), a.frames)))
+
+
 def _probe(a):
     from . import probe, waterfall
     from .recording import Recording
     rec = Recording(a.recording)
-    layout, description = probe.probe(rec)
+    try:
+        layout, description = probe.probe(rec)
+    except ValueError as e:
+        raise ValueError(f"{e}. See what the recording holds with: pids inspect {a.recording}") from None
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     layout.save(out / "layout.json")
@@ -119,11 +137,14 @@ def _decode(a):
     from .recording import IMAGE, Recording
     rec = Recording(a.recording)
     if next(rec.frames(IMAGE), None):
-        wf = screen.decode(rec, a.out, box=a.box, colorbar=a.colorbar, cmap=a.cmap, channel=a.channel)
+        wf = screen.decode(rec, a.out, box=a.box, colorbar=a.colorbar, cmap=a.cmap, channel=a.channel or 1,
+                           sideways=a.sideways)
     else:
         if not a.layout:
             raise ValueError("give the layout that 'probe' wrote: --layout layout.json")
-        wf = waterfall.decode(rec, Layout.load(a.layout), a.out)
+        layout = Layout.load(a.layout)
+        layout.channel = a.channel or layout.channel
+        wf = waterfall.decode(rec, layout, a.out)
     if a.bin_m:
         wf.calibrate(a.bin_m, a.start_m)
     for ch in wf.channels:
@@ -149,7 +170,7 @@ def _match(a):
     wf = Waterfall(a.waterfall)
     if a.bin_m:
         wf.calibrate(a.bin_m, a.start_m)
-    found, _ = alarms.load(a.alarms, zone_hours=a.zone, unit=a.unit, month_first=a.month_first)
+    found, _ = alarms.load(a.alarms, **_alarm_how(a))
     s = match(wf, found, a.out, a.before, a.after, a.half_m, a.clock_offset)
     for ch in wf.channels:
         picture(wf, Path(a.out) / f"alarms_channel{ch}.png", ch,
@@ -169,13 +190,14 @@ def _live(a):
     from .live import live
     from .model import load
     given = live(a.source, Layout.load(a.layout), load(a.model), a.out, seconds=a.seconds, alarms_file=a.alarms_file,
-                 **_how(a))
+                 alarm_how=_alarm_how(a), **_how(a))
     print(f"{len(given)} alarms judged; verdicts in {Path(a.out) / 'verdicts.csv'}")
 
 
 def _simulate(a):
     from .simulator import simulate
-    simulate(a.host, a.port, a.format, a.speed, a.tcp, a.udp, seed=a.seed, bins=a.bins, every=a.event_every)
+    simulate(a.host, a.port, a.format, a.speed, a.tcp, a.udp, seed=a.seed, bins=a.bins, every=a.event_every,
+             station_m=None if a.station_km is None else a.station_km * 1000)
 
 
 def _selftest(a):
@@ -199,10 +221,13 @@ def main(argv=None) -> int:
         p.add_argument("--zone", type=float, default=5.5, help="the list's time zone, hours ahead of UTC (default 5.5)")
         p.add_argument("--unit", choices=("auto", "km", "m"), default="auto", help="the unit of the distance column")
         p.add_argument("--month-first", action="store_true", help="dates are month/day, not day/month")
+        p.add_argument("--columns", metavar="JSON", help='which column is which, when the guess is wrong: '
+                       'inline or a file, e.g. {"position": "Dist", "verdict": "Status"}')
 
     def scale_options(p):
-        p.add_argument("--bin-m", type=float, help="metres per distance bin, if known")
-        p.add_argument("--start-m", type=float, default=0.0, help="distance of the first bin, metres")
+        p.add_argument("--bin-m", type=float, help="metres per distance bin, every channel, if known "
+                       "(negative for a fibre laid against the chainage); else match fits each channel")
+        p.add_argument("--start-m", type=float, default=0.0, help="chainage of the first bin, metres")
 
     p = command("doctor", _doctor, "Report what this desktop is: processor, memory, disk, Excel, PostgreSQL, bundle integrity.")
     p.add_argument("--reach", action="append", default=[], metavar="HOST:PORT", help="also test a plant address")
@@ -210,7 +235,6 @@ def main(argv=None) -> int:
 
     p = command("alarms", _alarms, "Read an alarm list (CSV or Excel) and profile it.", "out/alarms")
     p.add_argument("file")
-    p.add_argument("--columns", metavar="JSON", help='a column map, e.g. {"position": "Dist"}, when the guess is wrong')
     alarm_options(p)
 
     p = command("har", _har, "Trace the waterfall page's data in a DevTools export (HAR).", "out/har")
@@ -219,6 +243,10 @@ def main(argv=None) -> int:
     p = command("record", _record, "Record a source exactly as it arrives.", "out/recording")
     _source(p)
     p.add_argument("--keep-gb", type=float, help="keep only the newest part of the recording, up to this size")
+
+    p = command("inspect", _inspect, "Show a recording's frames raw: kinds, sizes and the first few in hex or text.")
+    p.add_argument("recording")
+    p.add_argument("--frames", type=int, default=12, help="how many frames to show (default 12)")
 
     p = command("probe", _probe, "Work out a recording's frame format; writes layout.json and a description.", "out/probe")
     p.add_argument("recording")
@@ -230,7 +258,8 @@ def main(argv=None) -> int:
     p.add_argument("--box", type=_box, metavar="L,T,W,H", help="screen pictures: where the waterfall is")
     p.add_argument("--colorbar", type=_box, metavar="L,T,W,H", help="screen pictures: where the colour bar is")
     p.add_argument("--cmap", help="screen pictures: the colour scale's name, if there is no bar")
-    p.add_argument("--channel", type=int, default=1, help="screen pictures: which channel the screen shows")
+    p.add_argument("--channel", type=int, help="the channel, when the frames do not say (default 1)")
+    p.add_argument("--sideways", action="store_true", help="screen pictures: time runs across, distance down")
     scale_options(p)
 
     p = command("picture", _picture, "Draw part of a waterfall.", "out/waterfall.png")
@@ -257,6 +286,7 @@ def main(argv=None) -> int:
     p.add_argument("--layout", required=True)
     p.add_argument("--model", required=True)
     p.add_argument("--alarms-file", help="an alarm export to watch, if alarms do not come on the stream")
+    alarm_options(p)
 
     p = command("simulate", _simulate, "Run a stand-in controller with made-up signal and alarms.")
     p.add_argument("--host", default="127.0.0.1")
@@ -268,6 +298,8 @@ def main(argv=None) -> int:
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--bins", type=int, default=8000)
     p.add_argument("--event-every", type=float, default=15.0, help="mean seconds between events")
+    p.add_argument("--station-km", type=float, help="the controller's chainage: channel 1 runs up the pipeline, "
+                   "channel 2 down it (default: alarms give distance along the fibre)")
 
     p = command("selftest", _selftest, "Prove the install end to end on made-up data (about two minutes).", "out/selftest")
     p.add_argument("--quick", action="store_true")

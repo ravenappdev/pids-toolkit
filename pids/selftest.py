@@ -1,8 +1,10 @@
 """Prove the install: walk the whole road on a made-up pipeline, on this machine alone.
 
 A simulated controller runs on 127.0.0.1 with its clock sped up, so half an hour of trains,
-vehicles and digging passes in a minute. Every step a visit needs is then run against it,
-and checked against what the simulator knows to be true. Nothing leaves this computer.
+vehicles and digging passes in a minute. It sits mid-pipeline as a station does, its two
+fibres running opposite ways from a chainage far from zero. Every step a visit needs is
+then run against it, and checked against what the simulator knows to be true. Nothing
+leaves this computer.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from .simulator import FORMATS, WFL1, Controller, Scenario
 
 SUBSCRIBE = [json.dumps({"action": "subscribe", "stream": "waterfall", "channels": [1, 2]}),
              json.dumps({"action": "subscribe", "stream": "alarms"})]
-BINS, SPEED = 4000, 30.0
+BINS, SPEED, STATION_M = 4000, 30.0, 120_000.0
 
 
 def _expect(layout: Layout, fmt: str) -> str:
@@ -74,18 +76,24 @@ def _alarms(c):
     (c.out / "alarm_export.csv").write_bytes(conn.getresponse().read())
     c.alarms, info = alarms.load(c.out / "alarm_export.csv")
     (c.out / "alarm_summary.txt").write_text("\n".join(alarms.summary(c.alarms, info)) + "\n")
-    truth = c.ctl.sc.alarms[0]
-    assert abs(c.alarms[0].pos_m - truth["pos"]) < 1 and abs(c.alarms[0].t - (c.ctl.sc.t0 + truth["t"] + 7)) < 1
+    sc, truth = c.ctl.sc, c.ctl.sc.alarms[0]
+    assert abs(c.alarms[0].pos_m - sc.chainage(truth["channel"], truth["pos"])) < 1
+    assert abs(c.alarms[0].t - (sc.t0 + truth["t"] + 7)) < 1
     return f"{len(c.alarms)} alarms, header found on row {info['header_row']}, distances in {info['position_unit']}"
 
 
 def _match(c):
-    c.match = match.match(c.wf, c.alarms, c.out / "match", clock_offset=c.ctl.sc.clock_offset)
-    fit = c.match["calibration"]
-    assert abs(fit["bin_m"] / c.ctl.sc.bin_m - 1) < 0.01, fit
+    sc = c.ctl.sc
+    c.match = match.match(c.wf, c.alarms, c.out / "match", clock_offset=sc.clock_offset)
+    fits = []
+    for ch, fit in c.match["fit"].items():
+        truth = sc.chainage(int(ch), sc.bin_m) - sc.chainage(int(ch), 0.0)      # metres per bin, with its sign
+        assert isinstance(fit, dict) and abs(fit["bin_m"] / truth - 1) < 0.01, (ch, fit)
+        assert abs(fit["start_m"] - sc.chainage(int(ch), 0.0)) < 3 * sc.bin_m, (ch, fit)
+        fits.append(f"channel {ch} {fit['bin_m']:+.3f} m a bin from km {fit['start_m'] / 1000:.3f}")
     assert c.match["inside_recording"] >= 20, c.match
-    return (f"{c.match['inside_recording']} alarms matched; distance fitted at {fit['bin_m']:.3f} m a bin "
-            f"(truth {c.ctl.sc.bin_m}); signal began a median {c.match['lead_s_median']} s before its alarm")
+    return (f"{c.match['inside_recording']} alarms matched; {', '.join(fits)} (truth ±{sc.bin_m} from km "
+            f"{sc.station_m / 1000:.0f}); signal began a median {c.match['lead_s_median']} s before its alarm")
 
 
 def _train(c):
@@ -98,8 +106,10 @@ def _train(c):
 def _live(c):
     verdicts = live.live(c.ws, c.layout, c.model, c.out / "live", seconds=12, send=SUBSCRIBE, say=lambda s: None)
     slowest = max(v["ms_to_verdict"] for v in verdicts)
+    read = [v for v in verdicts if "; kept" not in v["reason"] or v["verdict"] != "unsure" or v["activity"]]
     assert verdicts and slowest < 1000, (len(verdicts), slowest)
-    return f"{len(verdicts)} alarms judged as they arrived, slowest {slowest:.0f} ms"
+    assert len(read) >= 0.8 * len(verdicts), [v["reason"] for v in verdicts]   # each one judged from its own signal
+    return f"{len(verdicts)} alarms judged as they arrived, {len(read)} from their signal, slowest {slowest:.0f} ms"
 
 
 def _formats(c):
@@ -215,7 +225,7 @@ STEPS = (("record a WebSocket stream", _record), ("work out its format", _probe)
 def selftest(out, quick: bool = False, say=say) -> bool:
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    ctl = Controller(Scenario(seed=11, bins=BINS, every=8.0, hours=1.0), "wfl1", SPEED).start(
+    ctl = Controller(Scenario(seed=11, bins=BINS, every=8.0, hours=1.0, station_m=STATION_M), "wfl1", SPEED).start(
         host="127.0.0.1", port=0, tcp_port=0)
     c = SimpleNamespace(out=out, ctl=ctl, ws=f"ws://127.0.0.1:{ctl.port}/ws", seconds=30 if quick else 50)
     results = []

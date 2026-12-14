@@ -1,8 +1,9 @@
 """Read an alarm list as the plant exports it, whatever it calls its columns.
 
-Handles CSV and Excel, title rows above the header, day-first dates, a "GMT+0530" suffix,
-and distances in kilometres or metres. What it understood is reported, so a wrong guess
-is seen at once and corrected with a column map.
+Handles CSV and Excel, title rows above the header, day-first dates, 12-hour times, a
+"GMT+0530" suffix, distances in kilometres or metres, chainage written "12+345", and digit
+grouping ("1,017.250"). What it understood is reported, so a wrong guess is seen at once
+and corrected with a column map.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from pathlib import Path
 COLUMNS = {
     "id":       ("alarm id", "alarm no", "event id", "id"),
     "time":     ("alarm time", "event time", "start time", "date time", "datetime", "timestamp", "raised", "time"),
-    "position": ("chainage", "distance", "location m", "position m", "km"),
+    "position": ("chainage", "distance", "location m", "position m", "pos m", "km", "position", "location"),
     "channel":  ("fibre line", "fiber line", "fibre", "fiber", "channel", "line"),
     "type":     ("alarm type", "event type", "type", "category"),
     "verdict":  ("classification", "field verification", "verdict", "verification", "result"),
@@ -26,8 +27,11 @@ COLUMNS = {
     "threat":   ("threat level", "threat", "severity", "priority"),
     "status":   ("status", "state"),
 }
-_DATES = ("%d/%m/%Y %H:%M:%S", "%d-%m-%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S",
-          "%d/%m/%Y %H:%M", "%d-%m-%Y %H:%M", "%Y-%m-%d %H:%M", "%d %b %Y %H:%M:%S", "%d-%b-%Y %H:%M:%S")
+_DATES = [f"{day} {hour}" for day in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d-%b-%Y")
+          for hour in ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p")]         # the last one that worked is tried first
+_CHAINAGE = re.compile(r"(\d+)\s*\+\s*(\d+(?:\.\d+)?)")                            # 12+345: kilometre 12, metre 345
+_GROUPING = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")                                 # the commas in 1,017.250
+_NEGATION = ("non", "not", "no")
 _ZONE = re.compile(r"\s*(?:GMT|UTC)?\s*([+-])(\d{2}):?(\d{2})$|\s*(Z|UTC|GMT)$", re.I)
 
 
@@ -74,23 +78,42 @@ def parse_time(value, zone: dt.timezone, month_first: bool = False) -> float:
             zone = dt.timezone(sign * dt.timedelta(hours=int(m.group(2)), minutes=int(m.group(3))))
         else:
             zone = dt.timezone.utc
-    text = re.sub(r"\.\d+$", "", text.replace("T", " ").strip())
-    for fmt in _DATES:
-        if month_first:
-            fmt = fmt.replace("%d/%m", "%m/%d").replace("%d-%m", "%m-%d")
+    text = text.replace("T", " ").strip()
+    fraction = re.search(r"\.\d+$", text)                                       # 09:15:02.250
+    if fraction:
+        text = text[:fraction.start()]
+    for fmt in list(_DATES):
         try:
-            return dt.datetime.strptime(text, fmt).replace(tzinfo=zone).timestamp()
+            found = dt.datetime.strptime(text, fmt.replace("%d/%m", "%m/%d").replace("%d-%m", "%m-%d") if month_first else fmt)
         except ValueError:
-            pass
+            continue
+        _DATES.remove(fmt)
+        _DATES.insert(0, fmt)
+        return found.replace(tzinfo=zone).timestamp() + (float(fraction.group()) if fraction else 0.0)
     raise ValueError(f"cannot read the time {value!r}")
 
 
+def metres(value, unit: str) -> float:
+    """A distance as written in an export, in metres. `unit` is the column's: "km" or "m"."""
+    text = _GROUPING.sub("", str(value))
+    chainage = _CHAINAGE.search(text)
+    if chainage:
+        return float(chainage.group(1)) * 1000.0 + float(chainage.group(2))
+    numbers = re.findall(r"-?\d+(?:\.\d+)?", text)
+    if not numbers:
+        raise ValueError(f"no distance in {value!r}")
+    return float(numbers[0]) * (1000.0 if unit == "km" else 1.0)
+
+
 def verdict_of(text) -> str:
-    t = _plain(text or "")
-    for word, verdict in (("nuisance", "nuisance"), ("false", "false"), ("genuine", "genuine"),
-                          ("real", "genuine"), ("intrusion", "genuine"), ("threat", "genuine")):
-        if word in t.split():
+    """genuine, nuisance, false or "". "Non-genuine", "not a threat" and "no intrusion" are nuisance."""
+    words = _plain(text or "").split()
+    for verdict in ("false", "nuisance"):
+        if verdict in words:
             return verdict
+    for i, word in enumerate(words):
+        if word in ("genuine", "real", "intrusion", "threat", "confirmed"):
+            return "nuisance" if any(w in _NEGATION for w in words[max(0, i - 2):i]) else "genuine"
     return ""
 
 
@@ -121,12 +144,11 @@ class Reader:
     def __call__(self, record: dict) -> Alarm:
         """Raises ValueError when the time or the place is missing or unreadable."""
         get = lambda ours: record.get(self.columns[ours]) if ours in self.columns else None
-        numbers = re.findall(r"-?\d+(?:\.\d+)?", str(get("position") or ""))
-        if get("time") in (None, "") or not numbers:
-            raise ValueError("no time or no position")
+        if get("time") in (None, ""):
+            raise ValueError("no time")
         digits = re.findall(r"\d+", str(get("channel") or ""))
         return Alarm(id=str(get("id") or ""), t=parse_time(get("time"), self.zone, self.month_first),
-                     pos_m=float(numbers[0]) * (1000.0 if self.unit == "km" else 1.0),
+                     pos_m=metres(get("position"), self.unit),
                      channel=int(digits[-1]) if digits else 0, type=str(get("type") or ""),
                      verdict=verdict_of(get("verdict")), activity=str(get("activity") or "").strip())
 

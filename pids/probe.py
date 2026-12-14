@@ -45,16 +45,12 @@ def probe(recording: Recording, limit: int = 600) -> tuple[Layout, list[str]]:
     main = [main[i] for i in index]
     layout = Layout(unwrap=steps, stream=stream)
     if isinstance(items[0], (bytes, bytearray)):
-        size = Counter(len(i) for i in items).most_common(1)[0][0]
-        keep = [i for i, item in enumerate(items) if len(item) == size]
-        if len(keep) < 8:
-            raise ValueError("too few same-sized frames to compare; record for longer")
-        if len(keep) < len(items):
-            notes.append(f"{len(items) - len(keep)} frames of other sizes are other messages")
+        keep, layout.values, layout.frame_bytes, count = _signal_frames(items, notes)
         main, docs = [main[i] for i in keep], [docs[i] for i in keep] if docs else None
-        data = np.frombuffer(b"".join(items[i] for i in keep), np.uint8).reshape(len(keep), size)
-        layout.frame_bytes = size
-        layout.values, layout.fields = _binary(data, np.array([f.t for f in main]))
+        head = layout.values["offset"]
+        heads = np.frombuffer(b"".join(items[i][:head] for i in keep), np.uint8).reshape(len(keep), head)
+        layout.fields = sorted(count + _header_fields(heads, np.array([f.t for f in main]), count),
+                               key=lambda f: f["offset"])
     rx = np.array([f.t for f in main])
     if docs:
         layout.fields += _json_fields(docs, rx, steps[[s.startswith("json:") for s in steps].index(True)][5:])
@@ -75,12 +71,13 @@ def _peel(items: list) -> tuple[list[str], list, list | None, list[int]]:
     """
     steps, docs, index = [], None, list(range(len(items)))
     for _ in range(4):
-        try:
-            items = [zlib.decompress(i, wbits=47) for i in items]          # zlib or gzip, by its own header
+        inflated = [(k, d) for k, d in enumerate(map(_inflate, items)) if d is not None]
+        if len(inflated) > len(items) // 2:                                # the rest are other messages
+            index = [index[k] for k, _ in inflated]
+            docs = [docs[k] for k, _ in inflated] if docs else None
+            items = [d for _, d in inflated]
             steps.append("zlib")
             continue
-        except (zlib.error, TypeError):
-            pass
         parsed = []
         for n, item in zip(index, items):
             try:
@@ -99,6 +96,13 @@ def _peel(items: list) -> tuple[list[str], list, list | None, list[int]]:
         items = [base64.b64decode(i) for i in items]
         steps.append("base64")
     return steps, items, docs, index
+
+
+def _inflate(item):
+    try:
+        return zlib.decompress(item, wbits=47)                             # zlib or gzip, by its own header
+    except (zlib.error, TypeError):
+        return None
 
 
 def _leaves(doc, prefix=""):
@@ -164,14 +168,54 @@ def _distinct(data: np.ndarray) -> np.ndarray:
     return (np.diff(np.sort(data, axis=0), axis=0) != 0).sum(axis=0) + 1
 
 
-def _binary(data: np.ndarray, rx: np.ndarray) -> tuple[dict, list]:
+def _signal_frames(items: list, notes: list) -> tuple[list, dict, list, list]:
+    """Which frames are signal, where their values sit, and their sizes.
+
+    Each fibre may have its own length, so its own frame size: every size common enough
+    to be a channel is read, and kept if its values sit where the commonest size's do.
+    Returns the frames kept, the values, their sizes and the count field if one was found.
+    """
+    sizes = Counter(len(i) for i in items)
+    top = sizes.most_common(1)[0][0]
+    found = {}
+    for size, n in sizes.most_common():
+        if n < max(8, 0.2 * sizes[top]):
+            break                                                          # too rare: other messages
+        frames = [k for k, item in enumerate(items) if len(item) == size]
+        data = np.frombuffer(b"".join(items[k] for k in frames), np.uint8).reshape(len(frames), size)
+        try:
+            found[size] = (frames, *_values(data))
+        except ValueError:
+            if size == top:
+                raise
+    if top not in found:
+        raise ValueError("too few same-sized frames to compare; record for longer")
+    values, count = found[top][1:]
+    same = sorted(s for s, (_, v, _) in found.items() if (v["offset"], v["dtype"]) == (values["offset"], values["dtype"]))
+    if set(found) - set(same):
+        notes.append(f"frames of {sorted(set(found) - set(same))} bytes read differently and were left out; "
+                     "look at them with 'pids inspect'")
+    if len(same) > 1:
+        values = {k: v for k, v in values.items() if k != "count"}        # each size says its own count
+        if any(found[s][2] != count for s in same):
+            count = []                                                     # no shared count field: values run to the end
+    keep = sorted(k for s in same for k in found[s][0])
+    if len(keep) < len(items):
+        notes.append(f"{len(items) - len(keep)} frames of other sizes are other messages")
+    return keep, values, same, count
+
+
+def _values(data: np.ndarray) -> tuple[dict, list]:
+    """Where the per-distance values sit in frames of one size, and the header field that counts them."""
     n, size = data.shape
     spread = np.log2(_distinct(data)) / np.log2(min(n, 256))
 
     # The width of one value: the signal half of the frame repeats its byte pattern at that period.
     tail = spread[size // 2:][::-1]
     lanes = np.array([np.median(tail[j::8]) for j in range(8)])
-    width = next(k for k in (1, 2, 4, 8) if np.abs(lanes - np.tile(lanes[:k], 8 // k)).max() < 0.08)
+    width = next((k for k in (1, 2, 4, 8) if np.abs(lanes - np.tile(lanes[:k], 8 // k)).max() < 0.08), None)
+    if width is None:
+        raise ValueError(f"frames of {size} bytes show no repeating value width")
 
     # Its type and alignment: the right reading changes least from one frame to the next,
     # because only then do a value's high and low bytes move together.
@@ -208,8 +252,7 @@ def _binary(data: np.ndarray, rx: np.ndarray) -> tuple[dict, list]:
             offset, count = start, int(said[0])
             fields.append({"role": "count", "offset": at, "dtype": kind})
             break
-    fields += _header_fields(data[:, :offset], rx, fields)
-    return {"offset": offset, "dtype": dtype, "count": count}, sorted(fields, key=lambda f: f["offset"])
+    return {"offset": offset, "dtype": dtype, "count": count}, fields
 
 
 def _sane_floats(v: np.ndarray) -> bool:
@@ -312,9 +355,9 @@ def _describe(layout: Layout, main: list, rest: list, notes: list, channels: int
         role = next((f["role"] for f in layout.fields if f.get("path") == path), "signal")
         out.append(f"  JSON key {path!r}: {role}")
     if layout.values:
-        v, size = layout.values, layout.frame_bytes
+        v, sizes = layout.values, layout.frame_bytes
         width = np.dtype(v["dtype"]).itemsize
-        out += ["", f"Frame of {size} bytes once unwrapped:", "  offset  bytes  what"]
+        out += ["", f"Frame of {' or '.join(map(str, sizes))} bytes once unwrapped:", "  offset  bytes  what"]
         at = 0
         for f in [f for f in layout.fields if "offset" in f]:
             w = np.dtype(f["dtype"]).itemsize
@@ -326,10 +369,14 @@ def _describe(layout: Layout, main: list, rest: list, notes: list, channels: int
             at = f["offset"] + w
         if v["offset"] > at:
             out.append(f"  {at:6d}  {v['offset'] - at:5d}  constant or unknown")
-        out.append(f"  {v['offset']:6d}  {v['count'] * width:5d}  signal: {v['count']} values, {_kind(v['dtype'])}")
-        left = size - v["offset"] - v["count"] * width
-        if left:
-            out.append(f"  {size - left:6d}  {left:5d}  trailer")
+        if "count" in v:
+            out.append(f"  {v['offset']:6d}  {v['count'] * width:5d}  signal: {v['count']} values, {_kind(v['dtype'])}")
+            left = sizes[0] - v["offset"] - v["count"] * width
+            if left:
+                out.append(f"  {sizes[0] - left:6d}  {left:5d}  trailer")
+        else:
+            counts = " or ".join(str((s - v["offset"]) // width) for s in sizes)
+            out.append(f"  {v['offset']:6d}      *  signal to the end: {counts} values, {_kind(v['dtype'])}")
     if rest:
         keys = set()
         for f in rest[:200]:

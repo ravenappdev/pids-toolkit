@@ -85,9 +85,9 @@ class Scenario:
     """A timetable of events, the signal each puts on the fibre, and the alarms the PIDS raises."""
 
     def __init__(self, seed=7, channels=2, bins=8000, bin_m=5.0, rate=4.0, every=15.0, hours=24.0,
-                 clock_offset=7.0, t0=None):
+                 clock_offset=7.0, t0=None, station_m=None):
         self.channels, self.bins, self.bin_m, self.rate = channels, bins, bin_m, rate
-        self.clock_offset = clock_offset
+        self.clock_offset, self.station_m = clock_offset, station_m
         self.t0 = time.time() if t0 is None else t0
         self.rng = np.random.default_rng(seed)
         rnd = np.random.default_rng(seed + 1)
@@ -186,13 +186,19 @@ class Scenario:
             d = (np.arange(lo, hi) * self.bin_m - centre) / half
             out[lo:hi] += ev["amp"] * gain * np.exp(-d * d) * self.rng.uniform(0.7, 1.0, hi - lo)
 
+    def chainage(self, channel, pos):
+        """Where an alarm says it is: the distance along the fibre, or with a station, the pipeline's chainage."""
+        if self.station_m is None:
+            return pos
+        return self.station_m + (pos if channel % 2 else -pos)     # channel 1 up the pipeline, channel 2 down it
+
     def raised(self, t):
         return [a for a in self.alarms if a["t"] <= t]
 
     def alarm_record(self, a):
         when = dt.datetime.fromtimestamp(self.t0 + a["t"] + self.clock_offset, IST)
         stamp = lambda d: d.strftime("%d/%m/%Y %H:%M:%S") + " GMT+0530"
-        km = a["pos"] / 1000.0
+        km = self.chainage(a["channel"], a["pos"]) / 1000.0
         return {
             "Alarm ID": a["id"], "Alarm Time": stamp(when), "Alarm Type": a["type"],
             "Status": "Resolved" if a["verdict"] else "Open", "Threat Level": a["threat"],
@@ -213,7 +219,8 @@ class Scenario:
         return buf.getvalue()
 
     def truth(self):
-        return {"t0": self.t0, "clock_offset_s": self.clock_offset, "bin_m": self.bin_m, "bins": self.bins,
+        return {"t0": self.t0, "clock_offset_s": self.clock_offset, "bin_m": self.bin_m, "station_m": self.station_m,
+                "bins": self.bins,
                 "rate_hz": self.rate, "channels": self.channels, "events": self.events, "alarms": self.alarms}
 
 

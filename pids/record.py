@@ -38,9 +38,12 @@ def _ws(url, send, headers, insecure, **_):
     from websockets.sync.client import connect
     u = urlsplit(url)
     secure = u.scheme == "wss"
+    headers = dict(headers)
+    asked = [headers.pop(k) for k in list(headers) if k.lower() == "sec-websocket-protocol"]   # negotiated, not just sent
+    protocols = [p.strip() for p in ",".join(asked).split(",") if p.strip()] or None
     sock = guard.connect(u.hostname, u.port or (443 if secure else 80))
-    with connect(url, sock=sock, ssl=_tls(insecure) if secure else None, additional_headers=dict(headers) or None,
-                 max_size=None, proxy=None) as ws:
+    with connect(url, sock=sock, ssl=_tls(insecure) if secure else None, additional_headers=headers or None,
+                 subprotocols=protocols, max_size=None, proxy=None) as ws:
         for text in send:
             ws.send(text)
             yield SENT, text.encode()

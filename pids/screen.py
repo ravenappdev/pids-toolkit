@@ -9,6 +9,7 @@ It loses detail: the screen shows a handful of fibre bins per pixel, in 256 shad
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 import numpy as np
 
@@ -64,14 +65,23 @@ def _scroll(a: np.ndarray, b: np.ndarray) -> int:
     return best[1]
 
 
-def decode(recording: Recording, out, box=None, colorbar=None, cmap: str | None = None, channel: int = 1) -> Waterfall:
+def decode(recording: Recording, out, box=None, colorbar=None, cmap: str | None = None, channel: int = 1,
+           sideways: bool = False) -> Waterfall:
     """Turn a screen recording into a waterfall. `box` and `colorbar` are left, top, width, height.
 
-    Only the rows new to each picture are turned into numbers, and they are written as they
-    are met, so a day of pictures costs no more memory than a minute.
+    `sideways` is for a display whose time runs across and distance down. Only the rows new
+    to each picture are turned into numbers, and they are written as they are met, so a day
+    of pictures costs no more memory than a minute.
     """
     if not colorbar and not cmap:
-        raise ValueError("give the colour bar's place on screen (--colorbar) or the colour scale's name (--cmap)")
+        first = next(recording.frames(IMAGE), None)
+        if first is None:
+            raise ValueError("the recording holds no screen pictures")
+        Path(out).mkdir(parents=True, exist_ok=True)
+        (Path(out) / "first_picture.png").write_bytes(first.data)
+        raise ValueError(f"saved {Path(out) / 'first_picture.png'}. Open it in Paint, which shows the pixel under "
+                         "the pointer, and read the corners of the waterfall and of its colour bar. Then give "
+                         "--box and --colorbar as left,top,width,height (or --cmap if there is no bar)")
     store, scale = Store(out), None
     first = last = None                                         # the first picture, kept until the next shows which way it scrolls
 
@@ -88,6 +98,8 @@ def decode(recording: Recording, out, box=None, colorbar=None, cmap: str | None 
         if scale is None:
             scale = scale_from_bar(image, colorbar) if colorbar else scale_from_name(cmap)
         image = _crop(image, box) if box else image
+        if sideways:
+            image = image.transpose(1, 0, 2)                    # time down, distance across, like any other
         rows = _rows(image)
         moved = _scroll(last[1], rows) if last else None
         if moved == 0:

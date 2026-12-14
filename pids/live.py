@@ -63,8 +63,13 @@ class Memory:
 
 
 def live(source: str, layout: Layout, model: dict, out, seconds: float | None = None, alarms_file=None,
-         say=say, **how) -> list[dict]:
-    """Run until `seconds` pass or Ctrl-C. Returns the verdicts given, also appended to verdicts.csv."""
+         alarm_how: dict | None = None, say=say, **how) -> list[dict]:
+    """Run until `seconds` pass or Ctrl-C. Returns the verdicts given, also appended to verdicts.csv.
+
+    `alarm_how` reads the alarms (zone_hours, unit, month_first, columns), as for alarms.load.
+    """
+    alarm_how = alarm_how or {}
+    on_stream = {k: v for k, v in alarm_how.items() if k != "columns"}   # a column map names the export's columns
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     memory: dict[int, Memory] = {}
@@ -85,13 +90,14 @@ def live(source: str, layout: Layout, model: dict, out, seconds: float | None = 
     def decide(alarm: alarm_lists.Alarm, arrived: float) -> None:
         if not new(alarm):
             return
-        m = memory.get(alarm.channel)
-        if m is None or m.floor is None:
-            v = Verdict("unsure", "", 1.0, "no signal held for this channel yet; kept")
+        m, scale = memory.get(alarm.channel), model["scale"].get(str(alarm.channel))
+        if m is None or m.floor is None or scale is None:
+            v = Verdict("unsure", "", 1.0, "no signal held for this channel, or no distance scale for it; kept")
         else:
-            centre, half = (alarm.pos_m - layout.start_m) / model["bin_m"], clip["half_m"] / model["bin_m"]
+            bin_m = scale["bin_m"]
+            centre, half = (alarm.pos_m - scale["start_m"]) / bin_m, clip["half_m"] / abs(bin_m)
             z = m.before(clip["before_s"], slice(max(0, int(centre - half)), max(0, int(centre + half) + 1)))
-            v = judge(model, z, m.rate)
+            v = judge(model, z, m.rate, abs(bin_m))
         ms = (time.perf_counter() - arrived) * 1000
         row = {"judged_at": time.time(), "alarm_id": alarm.id, "channel": alarm.channel, "pos_m": round(alarm.pos_m, 1),
                "pids_type": alarm.type, "verdict": v.label, "activity": v.activity, "genuine": round(v.genuine, 2),
@@ -111,7 +117,7 @@ def live(source: str, layout: Layout, model: dict, out, seconds: float | None = 
                 try:
                     state = os.stat(alarms_file)
                     if (state.st_size, state.st_mtime_ns) != read:
-                        for a in alarm_lists.load(alarms_file)[0]:    # rows there at the start did not just arrive
+                        for a in alarm_lists.load(alarms_file, **alarm_how)[0]:    # rows there at the start did not just arrive
                             new(a) if read is None else decide(a, arrived)
                         read = (state.st_size, state.st_mtime_ns)
                 except (OSError, ValueError):
@@ -122,7 +128,7 @@ def live(source: str, layout: Layout, model: dict, out, seconds: float | None = 
             if kind == TEXT and len(data) < 8192:                 # small JSON may be an alarm
                 try:
                     doc = json.loads(data)
-                    reader = readers.setdefault(tuple(doc), alarm_lists.Reader(list(doc)))
+                    reader = readers.setdefault(tuple(doc), alarm_lists.Reader(list(doc), **on_stream))
                     if reader.usable:
                         decide(reader(doc), arrived)
                         continue

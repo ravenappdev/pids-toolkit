@@ -2,19 +2,24 @@
 
 It is a small JSON file the probe guesses and a person can correct by hand:
 
-    unwrap      wrappers to peel, outermost first: "zlib", "gzip", "base64", "json:path.to.value"
-    values      where the per-distance numbers sit in the peeled bytes: offset, dtype, count
-                (absent when the peeled value is already a list of numbers)
+    unwrap      wrappers to peel, outermost first: "zlib" (zlib or gzip), "base64", "json:path.to.value"
+    values      where the per-distance numbers sit in the peeled bytes: offset, dtype, and count
+                (no count: the frame's count field says, else the values run to the frame's end);
+                absent when the peeled value is already a list of numbers
     fields      what else each frame says: role (time, channel, counter, count), then either
-                offset + dtype in the peeled bytes or a path in the JSON document
-    frame_bytes the size a signal frame has once peeled; other sizes are other messages
+                offset + dtype in the peeled bytes or a path in the JSON document. A field reads
+                as raw * scale + add, both optional ("add": 1 turns channels 0, 1 into 1, 2)
+    frame_bytes the sizes signal frames have once peeled (one per fibre length); other sizes
+                are other messages
+    channel     the channel a frame belongs to when it carries no channel field
     stream      for a byte stream with no message boundaries: the marker and frame size
+
+Where the bins lie along the fibre is not part of the format: `match` fits it per channel.
 """
 
 from __future__ import annotations
 
 import base64
-import gzip
 import json
 import zlib
 from dataclasses import asdict, dataclass, field
@@ -42,10 +47,8 @@ def unwrap(data, steps: list[str]):
     """Peel a frame's wrappers. Returns the innermost value and the JSON document, if one was met."""
     doc = None
     for step in steps:
-        if step == "zlib":
-            data = zlib.decompress(data)
-        elif step == "gzip":
-            data = gzip.decompress(data)
+        if step in ("zlib", "gzip"):
+            data = zlib.decompress(data, wbits=47)           # either, told apart by its own header
         elif step == "base64":
             data = base64.b64decode(data)
         elif step.startswith("json:"):
@@ -81,10 +84,13 @@ class Layout:
     unwrap: list = field(default_factory=list)
     values: dict | None = None
     fields: list = field(default_factory=list)
-    frame_bytes: int | None = None
+    frame_bytes: list | None = None
+    channel: int = 1
     stream: dict | None = None
-    start_m: float = 0.0
-    bin_m: float | None = None
+
+    def __post_init__(self):
+        if isinstance(self.frame_bytes, int):
+            self.frame_bytes = [self.frame_bytes]
 
     @classmethod
     def load(cls, path) -> "Layout":
@@ -99,7 +105,7 @@ class Layout:
         for f in self.fields:
             if f["role"] == role:
                 raw = dig(doc, f["path"]) if "path" in f else np.frombuffer(payload, f["dtype"], 1, f["offset"])[0]
-                return float(raw) * f.get("scale", 1.0)
+                return float(raw) * f.get("scale", 1.0) + f.get("add", 0.0)
         return default
 
     def lines(self, frames: Iterable[Frame]) -> Iterator[Line]:
@@ -113,12 +119,14 @@ class Layout:
                 payload, doc = unwrap(f.data, self.unwrap)
                 if self.values is None:
                     values = np.asarray(payload, np.float32)
-                elif self.frame_bytes and len(payload) != self.frame_bytes:
+                elif self.frame_bytes and len(payload) not in self.frame_bytes:
                     continue
                 else:
                     v = self.values
-                    values = np.frombuffer(payload, v["dtype"], v["count"], v["offset"])
+                    count = v.get("count") or int(self._field("count", payload, doc, 0)) \
+                        or (len(payload) - v["offset"]) // np.dtype(v["dtype"]).itemsize
+                    values = np.frombuffer(payload, v["dtype"], count, v["offset"])
                 yield Line(self._field("time", payload, doc, f.t), f.t,
-                           int(self._field("channel", payload, doc, 0)), values)
+                           int(self._field("channel", payload, doc, self.channel)), values)
             except (ValueError, KeyError, IndexError, TypeError, zlib.error, OSError):
                 continue

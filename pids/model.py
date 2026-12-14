@@ -2,7 +2,9 @@
 
 Built to the one rule that matters: a genuine dig is never waved through. The line between
 the two answers is set from the genuine alarms the model was least sure of, then halved,
-and anything the model cannot judge is passed on as genuine.
+and anything the model cannot judge is passed on as genuine: a clip with its signal
+missing, and one with nothing above the noise at the alarm's place (the PIDS saw
+something there; if we do not, our place or clock is wrong, not the alarm).
 """
 
 from __future__ import annotations
@@ -56,9 +58,9 @@ def train(match_dir, out) -> tuple[dict, list[str]]:
     with open(match_dir / "matches.csv", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     cut = json.loads((match_dir / "match.json").read_text())
-    bin_m = cut["bin_m"]
-    X = np.array([features(np.load(match_dir / r["clip"]).astype(np.float32), float(r["rate"]), bin_m) for r in rows])
-    told = np.array([r["verdict"] in ("genuine", "nuisance", "false") for r in rows])
+    X = np.array([features(_clip(match_dir, r), float(r["rate"]), float(r["bin_m"])) for r in rows])
+    heard = X[:, 0] > 0                                       # silent clips are kept by rule, never scored
+    told = np.array([r["verdict"] in ("genuine", "nuisance", "false") for r in rows]) & heard
     y = np.array([r["verdict"] == "genuine" for r in rows], int)[told]
     days = np.array([int((float(r["time_unix"]) + IST) // 86400) for r in rows])[told]
     if y.sum() < 2 or (1 - y).sum() < 2:
@@ -67,7 +69,9 @@ def train(match_dir, out) -> tuple[dict, list[str]]:
     score, how = _held_out(X[told], y, days)
     line = SAFETY * score[y == 1, 1].min()
     removed = float((score[y == 0, 1] < line).mean())
-    report = [f"{len(rows)} clips, {told.sum()} with a verdict: {y.sum()} genuine, {(1 - y).sum()} nuisance or false",
+    report = [f"{len(rows)} clips, {told.sum()} with a verdict and a signal: {y.sum()} genuine, {(1 - y).sum()} nuisance or false",
+              f"{(~heard).sum()} clips show nothing above the noise at the alarm's place: always kept, left out of training."
+              + (" Many: check --clock-offset and the distance fit." if (~heard).mean() > 0.2 else ""),
               f"Tested {how}.", "",
               f"Line set at {line:.3f}: no genuine alarm scored below {score[y == 1, 1].min():.3f}, and the line is {SAFETY:.0%} of that.",
               "Below the line an alarm is called nuisance; from the line to 0.50 it is \"unsure\" and kept.",
@@ -75,12 +79,12 @@ def train(match_dir, out) -> tuple[dict, list[str]]:
               f"  nuisance alarms removed:             {removed:.0%} ({int((score[y == 0, 1] < line).sum())} of {(1 - y).sum()})",
               f"At the usual 0.50 line instead:        {int((score[y == 1, 1] < 0.5).sum())} genuine missed, "
               f"{(score[y == 0, 1] < 0.5).mean():.0%} nuisance removed"]
-    model = {"version": __version__, "names": NAMES, "line": float(line), "bin_m": bin_m,
+    model = {"version": __version__, "names": NAMES, "line": float(line), "scale": cut["scale"],
              "clip": {k: cut[k] for k in ("before_s", "after_s", "half_m")},
              "binary": _forest().fit(X[told], y), "activity": None}
 
     # What activity: only names seen often enough to test.
-    names = np.array([r["activity"] for r in rows])
+    names = np.array([r["activity"] if h else "" for r, h in zip(rows, heard)])
     common = [n for n in np.unique(names[names != ""]) if (names == n).sum() >= 5]
     known = np.isin(names, common)
     if len(common) >= 2:
@@ -93,9 +97,9 @@ def train(match_dir, out) -> tuple[dict, list[str]]:
 
     took = []
     for r in rows[:100]:
-        z = np.load(match_dir / r["clip"]).astype(np.float32)
+        z = _clip(match_dir, r)
         t = time.perf_counter()
-        judge(model, z, float(r["rate"]))
+        judge(model, z, float(r["rate"]), float(r["bin_m"]))
         took.append((time.perf_counter() - t) * 1000)
     report += ["", f"Time per verdict on this machine: median {np.median(took):.0f} ms, slowest {max(took):.0f} ms (target 1000)",
                "", "Which features decide (share of the forest's splits):"]
@@ -111,17 +115,23 @@ def train(match_dir, out) -> tuple[dict, list[str]]:
     return model, report
 
 
+def _clip(match_dir: Path, row: dict) -> np.ndarray:
+    return np.load(match_dir / row["clip"]).astype(np.float32)
+
+
 def load(path) -> dict:
     import joblib
     return joblib.load(path)
 
 
-def judge(model: dict, z: np.ndarray, rate: float) -> Verdict:
-    """One verdict from one clip. When in doubt, genuine: a real alarm is never silenced."""
+def judge(model: dict, z: np.ndarray, rate: float, bin_m: float) -> Verdict:
+    """One verdict from one clip (`bin_m` its metres per bin). When in doubt, genuine: a real alarm is never silenced."""
     expected = (model["clip"]["before_s"] + model["clip"]["after_s"]) * rate
     if len(z) < MIN_LINES * expected or not np.isfinite(z).all():
         return Verdict("unsure", "", 1.0, "signal missing or unreadable around the alarm; kept")
-    f = features(z, rate, model["bin_m"])
+    f = features(z, rate, bin_m)
+    if f[0] == 0:
+        return Verdict("unsure", "", 1.0, "nothing above the noise at the alarm's place; kept")
     p = float(model["binary"].predict_proba(f[None])[0, 1])
     activity = ""
     if model["activity"] is not None:

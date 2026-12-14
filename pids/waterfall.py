@@ -3,6 +3,9 @@
 Each chunk keeps its own noise floor and spread per distance bin, so a window is read as
 "how many times the usual noise" (sigma). That one unit holds along a fibre whose far end
 is noisier, across number formats, and for a waterfall recovered from screen pictures.
+
+Each channel has its own scale: the chainage of bin 0 and the metres per bin, negative for
+a fibre laid against the chainage (the two fibres of a station usually run opposite ways).
 """
 
 from __future__ import annotations
@@ -39,13 +42,18 @@ class Waterfall:
         if not (self.path / _META).exists():
             raise FileNotFoundError(f"{self.path} is not a decoded waterfall (no {_META})")
         self.meta = json.loads((self.path / _META).read_text())
-        self.bin_m, self.start_m = self.meta["bin_m"], self.meta["start_m"]
         self.channels = sorted(int(c) for c in self.meta["channels"])
         self._loaded: dict[str, dict] = {}                 # the last few chunks read, kept in memory
 
-    def calibrate(self, bin_m: float, start_m: float) -> None:
-        """Remember where the bins lie along the fibre."""
-        self.bin_m, self.start_m = self.meta["bin_m"], self.meta["start_m"] = bin_m, start_m
+    def scale(self, channel: int) -> tuple[float | None, float]:
+        """Metres per bin (None until known) and the chainage of bin 0, in metres."""
+        info = self.info(channel)
+        return info.get("bin_m"), info.get("start_m", 0.0)
+
+    def calibrate(self, bin_m: float, start_m: float, channel: int | None = None) -> None:
+        """Remember where the bins lie along the fibre: one channel's, or every channel's."""
+        for ch in self.channels if channel is None else [channel]:
+            self.info(ch).update(bin_m=bin_m, start_m=start_m)
         (self.path / _META).write_text(json.dumps(self.meta, indent=1))
 
     def _chunk(self, name: str) -> dict:
@@ -83,10 +91,10 @@ class Waterfall:
 class Store:
     """Collects decoded lines and writes them out chunk by chunk."""
 
-    def __init__(self, path, bin_m: float | None = None, start_m: float = 0.0):
+    def __init__(self, path):
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
-        self.meta = {"bin_m": bin_m, "start_m": start_m, "channels": {}}
+        self.meta = {"channels": {}}
         self._open: dict[int, list[Line]] = {}
         self._stats: dict[int, tuple] = {}
 
@@ -123,7 +131,7 @@ class Store:
 
 
 def decode(recording: Recording, layout: Layout, out) -> Waterfall:
-    store = Store(out, layout.bin_m, layout.start_m)
+    store = Store(out)
     for line in layout.lines(recording.frames()):
         store.add(line)
     return store.close()
@@ -141,10 +149,11 @@ def picture(wf: Waterfall, path, channel: int | None = None, t0: float | None = 
     first, last = wf.span(channel)
     t0, t1 = first if t0 is None else t0, last if t1 is None else t1
     z, t = wf.window(channel, t0, t1)
-    scale, origin = (wf.bin_m / 1000.0, wf.start_m / 1000.0) if wf.bin_m else (1.0, 0.0)
+    bin_m, start_m = wf.scale(channel)
+    scale, origin = (bin_m / 1000.0, start_m / 1000.0) if bin_m else (1.0, 0.0)
     b0, b1 = 0, z.shape[1]
-    if km and wf.bin_m:
-        b0, b1 = (max(0, min(z.shape[1], int((k - origin) / scale))) for k in km)
+    if km and bin_m:
+        b0, b1 = sorted(max(0, min(z.shape[1], int((k - origin) / scale))) for k in km)
     z = z[:, b0:b1]
     rows, cols = max(1, len(z) // 1200), max(1, z.shape[1] // 1600)     # keep the peaks when shrinking
     z = z[: len(z) // rows * rows, : z.shape[1] // cols * cols]
@@ -154,11 +163,11 @@ def picture(wf: Waterfall, path, channel: int | None = None, t0: float | None = 
     shown = ax.imshow(z, aspect="auto", cmap="turbo", vmin=0, vmax=20, extent=extent, interpolation="nearest")
     for when, metres, label in marks:
         if t0 <= when <= t1:
-            x = metres / 1000.0 if wf.bin_m else metres
+            x = metres / 1000.0 if bin_m else metres
             ax.plot(x, (when - t0) / 60.0, "o", ms=11, mfc="none", mec="white", mew=1.5)
             ax.annotate(label, (x, (when - t0) / 60.0), color="white", fontsize=8, xytext=(7, -3),
                         textcoords="offset points")
-    ax.set_xlabel("distance along the fibre, km" if wf.bin_m else "distance bin (not yet calibrated)")
+    ax.set_xlabel("chainage, km" if bin_m else "distance bin (not yet calibrated)")
     ax.set_ylabel("minutes from the start of the window")
     ax.set_title(f"Channel {channel}")
     fig.colorbar(shown, ax=ax, label="times the usual noise", pad=0.01)
