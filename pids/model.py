@@ -8,6 +8,7 @@ and anything the model cannot judge is passed on as genuine.
 from __future__ import annotations
 
 import csv
+import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,7 @@ from .features import NAMES, describe, features
 
 SAFETY = 0.5      # the line sits at this share of the lowest score any genuine alarm got
 MIN_LINES = 0.5   # a clip with fewer than this share of its lines is "signal missing"
+IST = 19800.0     # seconds ahead of UTC: a day, for testing day by day, is an Indian day
 
 
 @dataclass
@@ -51,12 +53,14 @@ def train(match_dir, out) -> tuple[dict, list[str]]:
     """Train from a `match` folder's clips and verdicts. Returns the model and a plain report."""
     import joblib
     match_dir = Path(match_dir)
-    rows = list(csv.DictReader(open(match_dir / "matches.csv", encoding="utf-8")))
-    bin_m = _json(match_dir / "match.json")["bin_m"]
+    with open(match_dir / "matches.csv", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    cut = json.loads((match_dir / "match.json").read_text())
+    bin_m = cut["bin_m"]
     X = np.array([features(np.load(match_dir / r["clip"]).astype(np.float32), float(r["rate"]), bin_m) for r in rows])
     told = np.array([r["verdict"] in ("genuine", "nuisance", "false") for r in rows])
     y = np.array([r["verdict"] == "genuine" for r in rows], int)[told]
-    days = np.array([int((float(r["time_unix"]) + 19800) // 86400) for r in rows])[told]
+    days = np.array([int((float(r["time_unix"]) + IST) // 86400) for r in rows])[told]
     if y.sum() < 2 or (1 - y).sum() < 2:
         raise ValueError(f"need at least two genuine and two other alarms with a verdict; have {y.sum()} and {(1 - y).sum()}")
 
@@ -72,7 +76,7 @@ def train(match_dir, out) -> tuple[dict, list[str]]:
               f"At the usual 0.50 line instead:        {int((score[y == 1, 1] < 0.5).sum())} genuine missed, "
               f"{(score[y == 0, 1] < 0.5).mean():.0%} nuisance removed"]
     model = {"version": __version__, "names": NAMES, "line": float(line), "bin_m": bin_m,
-             "clip": {k: _json(match_dir / "match.json")[k] for k in ("before_s", "after_s", "half_m")},
+             "clip": {k: cut[k] for k in ("before_s", "after_s", "half_m")},
              "binary": _forest().fit(X[told], y), "activity": None}
 
     # What activity: only names seen often enough to test.
@@ -105,11 +109,6 @@ def train(match_dir, out) -> tuple[dict, list[str]]:
         w.writerow(["alarm_id", "verdict", "activity", *NAMES])
         w.writerows([r["alarm_id"], r["verdict"], r["activity"], *(f"{v:.4g}" for v in x)] for r, x in zip(rows, X))
     return model, report
-
-
-def _json(path) -> dict:
-    import json
-    return json.loads(Path(path).read_text())
 
 
 def load(path) -> dict:

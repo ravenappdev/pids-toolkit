@@ -11,7 +11,7 @@ import csv
 import datetime as dt
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 # What we need, and the names plants give it. Earlier names win.
@@ -40,7 +40,6 @@ class Alarm:
     type: str = ""
     verdict: str = ""        # genuine, nuisance, false, or "" when nobody has said
     activity: str = ""
-    raw: dict = field(default_factory=dict, repr=False)
 
 
 def _plain(name) -> str:
@@ -129,7 +128,7 @@ class Reader:
         return Alarm(id=str(get("id") or ""), t=parse_time(get("time"), self.zone, self.month_first),
                      pos_m=float(numbers[0]) * (1000.0 if self.unit == "km" else 1.0),
                      channel=int(digits[-1]) if digits else 0, type=str(get("type") or ""),
-                     verdict=verdict_of(get("verdict")), activity=str(get("activity") or "").strip(), raw=dict(record))
+                     verdict=verdict_of(get("verdict")), activity=str(get("activity") or "").strip())
 
 
 def load(path, **how) -> tuple[list[Alarm], dict]:

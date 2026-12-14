@@ -198,7 +198,7 @@ class Scenario:
             "Status": "Resolved" if a["verdict"] else "Open", "Threat Level": a["threat"],
             "Chainage (km)": "%.3f" % km, "Fibre Line": "U07-CH%d" % a["channel"],
             "Position": "KM %d + %03d" % (int(km), int((km % 1) * 1000)),
-            "Latitude": "%.6f" % (26.20 + km * 0.0031), "Longitude": "%.6f" % (73.00 + km * 0.0042), "Unit": "U07",
+            "Latitude": "%.6f" % (10.00 + km * 0.0031), "Longitude": "%.6f" % (20.00 + km * 0.0042), "Unit": "U07",
             "Acknowledge Comment": "Informed line walker" if a["verdict"] else "",
             "Resolve Comment": a["activity"], "Escalation Time": stamp(when + dt.timedelta(minutes=5)),
             "Classification": a["verdict"]}

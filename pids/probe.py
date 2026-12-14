@@ -302,7 +302,7 @@ def _channels(layout: Layout, frames: list, rx: np.ndarray) -> int:
 def _describe(layout: Layout, main: list, rest: list, notes: list, channels: int, rate: float, per_s: float) -> list:
     """What the format is, with no value from the data in it: safe to ask permission to take away."""
     kind = "text (JSON)" if main[0].kind == TEXT else "binary"
-    out = ["FORMAT DESCRIPTION (structure only; no value from the data appears below)", "",
+    out = ["FORMAT DESCRIPTION (structure only: sizes, types and field names; no value from the data)", "",
            f"Signal frames: {kind}, {channels} channel(s), {rate:.2f} lines per second per channel",
            f"Volume: {per_s / 1e3:.0f} kB per second, {per_s * DAY / 1e9:.1f} GB per day"]
     if layout.unwrap:

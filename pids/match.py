@@ -9,6 +9,7 @@ fitted here from the alarms themselves.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import json
 from pathlib import Path
 
@@ -97,7 +98,7 @@ def match(wf: Waterfall, alarms: list[Alarm], out, before: float = BEFORE, after
     (out / "clips").mkdir(parents=True, exist_ok=True)
     summary = {"before_s": before, "after_s": after, "half_m": half_m, "clock_offset_s": clock_offset}
     if wf.bin_m is None:
-        shifted = [Alarm(**{**a.__dict__, "t": a.t - clock_offset}) for a in alarms]
+        shifted = [dataclasses.replace(a, t=a.t - clock_offset) for a in alarms]
         bin_m, start_m, share = calibrate(wf, shifted)
         wf.calibrate(bin_m, start_m)
         summary["calibration"] = {"bin_m": round(bin_m, 4), "start_m": round(start_m, 1), "agreeing": round(share, 2)}

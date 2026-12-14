@@ -21,8 +21,12 @@ CHUNK_SECONDS = 600.0
 _META = "waterfall.json"
 
 
-def noise_floor(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Per bin, the usual level and the usual spread, both robust to events up to half the time."""
+def noise_floor(values: np.ndarray, sample: int = 400) -> tuple[np.ndarray, np.ndarray]:
+    """Per bin, the usual level and the usual spread, both robust to events up to half the time.
+
+    Taken from `sample` lines spread evenly through the window: as good as all of them, far sooner.
+    """
+    values = values[::max(1, len(values) // sample)]
     floor = np.median(values, axis=0).astype(np.float32)
     spread = (1.4826 * np.median(np.abs(values - floor), axis=0)).astype(np.float32)
     quiet = float(np.median(spread[spread > 0])) if (spread > 0).any() else 1.0

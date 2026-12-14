@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import time
 from pathlib import Path
 
@@ -44,8 +45,7 @@ class Memory:
         self.values[i], self.t[i] = values, t
         self.n += 1
         if t - self._at >= FLOOR_EVERY or self.n == 40:
-            held = self.values[:min(self.n, MEMORY_LINES)]
-            self.floor, self.noise = noise_floor(held[::max(1, len(held) // 400)])
+            self.floor, self.noise = noise_floor(self.values[:min(self.n, MEMORY_LINES)])
             self._at = t
 
     @property
@@ -78,10 +78,13 @@ def live(source: str, layout: Layout, model: dict, out, seconds: float | None = 
         writer.writerow(["judged_at", "alarm_id", "channel", "pos_m", "pids_type", "verdict", "activity", "genuine",
                          "reason", "ms_to_verdict"])
 
+    def new(alarm: alarm_lists.Alarm) -> bool:
+        key = alarm.id or (alarm.t, alarm.channel, alarm.pos_m)     # an export may carry no alarm number
+        return key not in seen and not seen.add(key)
+
     def decide(alarm: alarm_lists.Alarm, arrived: float) -> None:
-        if alarm.id in seen:
+        if not new(alarm):
             return
-        seen.add(alarm.id)
         m = memory.get(alarm.channel)
         if m is None or m.floor is None:
             v = Verdict("unsure", "", 1.0, "no signal held for this channel yet; kept")
@@ -100,14 +103,17 @@ def live(source: str, layout: Layout, model: dict, out, seconds: float | None = 
             f"{', looks like ' + v.activity if v.activity else ''}; {v.reason} [{ms:.0f} ms]")
 
     def frames():
-        checked = 0.0
+        checked, read = 0.0, None                                 # when the export was last looked at, and its state then
         for item in stream(source, seconds, say, **how):
             arrived = time.perf_counter()
-            if alarms_file and arrived - checked >= 1.0:          # the export is re-read once a second
-                history, checked = not checked, arrived           # rows there at the start did not just arrive
+            if alarms_file and arrived - checked >= 1.0:          # looked at once a second, read when it has changed
+                checked = arrived
                 try:
-                    for a in alarm_lists.load(alarms_file)[0]:
-                        seen.add(a.id) if history else decide(a, arrived)
+                    state = os.stat(alarms_file)
+                    if (state.st_size, state.st_mtime_ns) != read:
+                        for a in alarm_lists.load(alarms_file)[0]:    # rows there at the start did not just arrive
+                            new(a) if read is None else decide(a, arrived)
+                        read = (state.st_size, state.st_mtime_ns)
                 except (OSError, ValueError):
                     pass
             if not item or item[0] == IMAGE:
