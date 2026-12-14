@@ -1,0 +1,36 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  source:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python build.py --requirements > requirements.txt
+      - run: pip install -r requirements.txt pytest
+      - run: pytest -q
+
+  # The thing actually shipped: build the zip, unzip it elsewhere, and run it with no Python on the path.
+  bundle:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python build.py
+      - shell: cmd
+        run: |
+          mkdir %RUNNER_TEMP%\site && tar -xf dist\pids-0.1.0.zip -C %RUNNER_TEMP%\site
+          cd /d %RUNNER_TEMP%\site\pids-0.1.0
+          call pids.cmd doctor || exit /b 1
+          call pids.cmd selftest --out %RUNNER_TEMP%\selftest || exit /b 1

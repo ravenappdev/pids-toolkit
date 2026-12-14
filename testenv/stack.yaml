@@ -101,6 +101,9 @@ Resources:
     Properties:
       GroupDescription: POC desktop stand-in
       VpcId: !Ref Vpc
+  DesktopUdp:                                     # the controller's datagrams, for 'record udp://'
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: {GroupId: !Ref DesktopSg, IpProtocol: udp, FromPort: 9001, ToPort: 9001, SourceSecurityGroupId: !Ref ControllerSg}
   ControllerSg:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -108,6 +111,7 @@ Resources:
       VpcId: !Ref Vpc
       SecurityGroupIngress:
         - {IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !Ref DesktopSg}
+        - {IpProtocol: tcp, FromPort: 9000, ToPort: 9000, SourceSecurityGroupId: !Ref DesktopSg}
   Role:
     Type: AWS::IAM::Role
     Properties:

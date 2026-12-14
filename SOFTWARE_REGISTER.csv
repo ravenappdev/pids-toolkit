@@ -1,0 +1,20 @@
+package,version,licence,needed_for,file,sha256,source
+"Python (CPython), embeddable package",3.12.10,PSF-2.0,"the runtime; unzipped, not installed",python-3.12.10-embed-amd64.zip,4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3,https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip
+contourpy,1.4.0,BSD-3-Clause,needed by matplotlib,contourpy-1.4.0-cp312-cp312-win_amd64.whl,6e697d94e69f499ff6bebb899cae97a58d5d14f0e1fe9568b43a0248d2f9af8c,https://pypi.org/project/contourpy/1.4.0/
+cycler,0.12.1,BSD License,needed by matplotlib,cycler-0.12.1-py3-none-any.whl,85cef7cff222d8644161529808465972e51340599459b8ac3ccbac5a854e0d30,https://pypi.org/project/cycler/0.12.1/
+et_xmlfile,2.0.0,MIT,needed by openpyxl,et_xmlfile-2.0.0-py3-none-any.whl,7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa,https://pypi.org/project/et_xmlfile/2.0.0/
+fonttools,4.69.1,MIT,needed by matplotlib,fonttools-4.69.1-cp312-cp312-win_amd64.whl,fc373eed76df520e33cdc37709f0e86c2b519a54faa0e84e7d9f772ce88d063a,https://pypi.org/project/fonttools/4.69.1/
+joblib,1.5.1,BSD 3-Clause,saving the model; needed by scikit-learn,joblib-1.5.1-py3-none-any.whl,4719a31f054c7d766948dcd83e9613686b27114f190f717cec7eaa2084f8a74a,https://pypi.org/project/joblib/1.5.1/
+kiwisolver,1.5.1,BSD License,needed by matplotlib,kiwisolver-1.5.1-cp312-cp312-win_amd64.whl,06a6917674de9e0fe3f66f5430787f59a9f2ddb64af9b714eaec547e29ef5c19,https://pypi.org/project/kiwisolver/1.5.1/
+matplotlib,3.10.3,Matplotlib License (PSF-based),waterfall pictures,matplotlib-3.10.3-cp312-cp312-win_amd64.whl,cf37d8c6ef1a48829443e8ba5227b44236d7fcaf7647caa3178a4ff9f7a5be05,https://pypi.org/project/matplotlib/3.10.3/
+mss,10.0.0,MIT License,"screen capture, the fallback",mss-10.0.0-py3-none-any.whl,82cf6460a53d09e79b7b6d871163c982e6c7e9649c426e7b7591b74956d5cb64,https://pypi.org/project/mss/10.0.0/
+numpy,2.2.6,BSD License,arrays and arithmetic,numpy-2.2.6-cp312-cp312-win_amd64.whl,c1f9540be57940698ed329904db803cf7a402f3fc200bfe599334c9bd84a40b2,https://pypi.org/project/numpy/2.2.6/
+openpyxl,3.1.5,MIT,reading Excel alarm lists,openpyxl-3.1.5-py2.py3-none-any.whl,5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2,https://pypi.org/project/openpyxl/3.1.5/
+packaging,26.4,Apache-2.0 OR BSD-2-Clause,needed by matplotlib,packaging-26.4-py3-none-any.whl,81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2,https://pypi.org/project/packaging/26.4/
+pillow,11.2.1,MIT-CMU,reading screen pictures; needed by matplotlib,pillow-11.2.1-cp312-cp312-win_amd64.whl,14e33b28bf17c7a38eede290f77db7c664e4eb01f7869e37fa98a5aa95978941,https://pypi.org/project/pillow/11.2.1/
+pyparsing,3.3.3,MIT,needed by matplotlib,pyparsing-3.3.3-py3-none-any.whl,ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4,https://pypi.org/project/pyparsing/3.3.3/
+python-dateutil,4.0.0,Apache-2.0 AND BSD-3-Clause,needed by matplotlib,python_dateutil-4.0.0-py3-none-any.whl,a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c,https://pypi.org/project/python-dateutil/4.0.0/
+scikit-learn,1.6.1,BSD License,the first classification model,scikit_learn-1.6.1-cp312-cp312-win_amd64.whl,70b1d7e85b1c96383f872a519b3375f92f14731e279a7b4c6cfd650cf5dffc52,https://pypi.org/project/scikit-learn/1.6.1/
+scipy,1.15.3,BSD License,nearest-colour lookup for screen pictures; needed by scikit-learn,scipy-1.15.3-cp312-cp312-win_amd64.whl,52092bc0472cfd17df49ff17e70624345efece4e1a12b23783a1ac59a1b728ed,https://pypi.org/project/scipy/1.15.3/
+threadpoolctl,3.8.0,BSD-3-Clause,needed by scikit-learn,threadpoolctl-3.8.0-py3-none-any.whl,f1b49c82704d50f13ffae019c727b0fa4f6791a58f48f06a09c45face1be66da,https://pypi.org/project/threadpoolctl/3.8.0/
+websockets,15.0.1,BSD-3-Clause,recording the waterfall stream,websockets-15.0.1-cp312-cp312-win_amd64.whl,fcd5cf9e305d7b8338754470cf69cf81f420459dbae8a3b40cee57417f4614a7,https://pypi.org/project/websockets/15.0.1/

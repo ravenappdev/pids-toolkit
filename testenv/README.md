@@ -1,37 +1,41 @@
 # Test rig
 
-A stand-in for the plant: a Windows machine with no route to the internet, and beside it a
-machine playing the controller. Everything on it is synthetic.
+A stand-in for the plant on AWS: a Windows machine with no route to the internet, and beside
+it a machine playing the controller. Everything on it is made up. It tests the zip exactly
+as it would be handed over.
 
 | Piece | What it is |
 |---|---|
-| `stack.yaml` | The AWS stack: a private network with no internet gateway, the Windows desktop (4 cores, 16 GB), the controller (Linux), one bucket as the transfer path. Reached only through Systems Manager. |
-| `../sim/controller.py` | The controller: a waterfall page, a WebSocket stream (binary lines, JSON health and alarms) and a rolling alarm CSV, from a timetable of trains, vehicles, tractors, pumps, walkers, manual digs and excavators. `/truth.json` is the answer key. |
-| `requirements-lock*.txt` | The 30 core and 5 optional libraries, pinned by SHA-256, generated from the software register. |
-| `desktop_install.cmd` | The install as the note describes it, run as a non-admin user. |
-| `e2e_check.py` | Record, decode, line up with alarms, features, model, timing, ONNX, screen capture. A stand-in for the toolkit's own commands until its source is here. |
+| `stack.yaml` | A private network with no internet gateway, the Windows desktop (4 cores, 16 GB), the controller (Linux), and one bucket as the transfer path. Reached only through Systems Manager. |
+| `road.cmd` | The whole road on the desktop: `doctor`, `selftest`, then every way in recorded at once (stream, byte stream, datagrams, polled page, screen) and carried through to a model and live verdicts. |
+| `subscribe.json` | What the stand-in's page sends to start its stream, in the form `pids har` writes it. |
 
 ## What the rig is not
 
-- **Not Windows 11.** AWS offers no Windows 11 image; this is Windows Server 2025, the same build
-  (26100). Known differences: Server forbids per-user MSI installs to non-admins by default
-  (set `DisableMSI=0` to match Windows 11), and ONNX Runtime prints an "unsupported Windows" warning.
-- **Not the vendor's format.** The frame layout in `controller.py` is ours. Line rate (4 per second),
-  bin size (5 m) and fibre length (40 km a channel) are guesses; all three are flags.
-- **Not evidence about detection.** The signal is drawn by a few lines of arithmetic. A model
-  separating it says the plumbing works, nothing more.
+- **Not Windows 11.** AWS offers no Windows 11 image; this is Windows Server 2025, the same
+  build (26100). Server is the stricter of the two: it forbids non-admin installers by
+  default, which is why the toolkit has none.
+- **Not the vendor's format**, and **not evidence about detection**: see the main README.
 
 ## Run it
 
 ```
 aws cloudformation create-stack --stack-name pids-poc-test --template-body file://testenv/stack.yaml --capabilities CAPABILITY_IAM
+python build.py
 ```
 
-1. Build the bundle: `pip download --only-binary=:all: --platform win_amd64 --python-version 3.12 --no-deps --require-hashes -r <both locks> -d wheels`, add the Python installer, the locks, `e2e_check.py` and `desktop_install.cmd`, zip it, put it in the bucket.
-2. Controller: copy `controller.py` and the pure-Python `websockets` wheel from the bucket, unpack the wheel, `PYTHONPATH=vendor python3 controller.py`.
-3. Desktop: fetch the zip with a signed link on S3's **regional** address (`curl.exe --ssl-no-revoke`: an offline machine cannot look up certificate revocation), check its SHA-256, unzip, run `desktop_install.cmd` then
-   `.venv\Scripts\python e2e_check.py --controller <ip>:8080 --out C:\raven\out --seconds 1200 --optional`
-   as a non-admin user **inside a logged-in desktop session** (a scheduled task with an interactive principal); the Python installer and screen capture both need one.
+1. **Controller.** Put `pids/` and the `numpy` and `websockets` wheels for its Python in the
+   bucket, unpack them into one folder there, and run
+   `python3 -m pids simulate --host 0.0.0.0 --event-every 4 --tcp 9000 --udp <desktop ip>:9001`.
+2. **Desktop.** Fetch the zip with a signed link on S3's **regional** address
+   (`curl.exe --ssl-no-revoke`: an offline machine cannot look up certificate revocation),
+   check its SHA-256, and unpack it with `tar -xf`. As administrator, once: a non-admin user
+   who logs in by itself, and an inbound firewall rule for UDP 9001.
+3. As that user, **inside its logged-in session** (a scheduled task with an interactive
+   principal; screen capture needs a desktop):
+   `road.cmd C:\pids-0.1.0 <controller ip> C:\out <screen width> <screen height>`.
+   `pids.cmd doctor` prints the screen's size. It takes about half an hour and ends with
+   `ROAD COMPLETE`.
 
 ## Take it down
 

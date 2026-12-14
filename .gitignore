@@ -1,20 +1,18 @@
-# Never commit captured or site data
+# Never commit captured or plant data
+out/
 data/
 recordings/
-*.pcap
+*.rec
 *.har
-*.parquet
 *.npz
 *.npy
+*.joblib
 *.csv
-!tests/fixtures/**/*.csv
+!SOFTWARE_REGISTER.csv
 
-# Python
+# Build and Python
+dist/
 __pycache__/
 *.pyc
 .venv/
-dist/
-build/
-*.egg-info/
 .pytest_cache/
-.ipynb_checkpoints/
