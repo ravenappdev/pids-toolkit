@@ -26,8 +26,9 @@ toolkit's own code is in the `pids` folder as plain, readable Python.
 - **No listening ports**, with two exceptions the operator starts by hand: `selftest` runs a
   test server on 127.0.0.1 for about two minutes, and `record udp://:PORT` listens for
   datagrams on the port named.
-- **Writes only where told**: the folder given with `--out`. It never writes into its own
-  folder, so `pids.cmd doctor` can check every shipped file against `MANIFEST.sha256` at any time.
+- **Writes only where told**: the folder given with `--out` (by default `out\` in the
+  current folder). It never changes its own files, so `pids.cmd doctor` can check every
+  shipped file against `MANIFEST.sha256` at any time.
 - **Screen capture** (`record screen`) takes pictures of this desktop's own screen, only
   while the command runs.
 
