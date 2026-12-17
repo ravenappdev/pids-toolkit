@@ -342,6 +342,7 @@ def _feed(folder, lag=0.0, named=True, received=True, stamp=None):
     (folder / "other.jsonl").write_text('{"text": "hello"}\n')
     listed.append(alarms.Alarm(id="NOWHERE", t=t0 + 20 + lag, pos_m=90_000.0, channel=1))        # no feed event at its place
     listed.append(alarms.Alarm(id="LATER", t=t0 + 90_000, pos_m=260.0 + 4.08 * 300, channel=1))   # after the log ends
+    listed.append(alarms.Alarm(id="EARLY", t=t0 - 100 + lag, pos_m=260.0 + 4.08 * 300, channel=1))   # before it begins, where it later saw something
     return sorted(listed, key=lambda a: a.t)
 
 
@@ -351,12 +352,14 @@ def test_alarms_pair_with_the_feed_however_late_the_export_is(tmp_path, lag, nam
     """An export minutes behind the feed, on a clock in another zone, and missing alarms the feed showed."""
     listed = _feed(tmp_path / "dump", lag, named, received)
     s = pair.pair(listed, tmp_path / "dump", tmp_path / "p", say=lambda s: None)
-    assert (s["paired"], s["no_feed_event"], s["outside_feed_log"]) == (9, 1, 1), s
+    assert (s["paired"], s["no_feed_event"], s["outside_feed_log"]) == (9, 1, 2), s
     assert (s["feed_tracks"], s["feed_only"]) == (12, 3) and s["feed_zone_hours"] == 5.5
     # how far the alarm's time lies outside its track's forty seconds: nothing, after its end, or before its start
     assert s["clock_offset_s"] == pytest.approx(0 if lag == 0 else lag - 20 if lag > 0 else lag + 20, abs=1), s
     rows = {r["alarm_id"]: r for r in csv.DictReader(open(tmp_path / "p" / "pairs.csv"))}
-    assert rows["NOWHERE"]["paired"].startswith("no feed event") and rows["LATER"]["paired"].startswith("outside")
+    assert rows["NOWHERE"]["paired"].startswith("no feed event")
+    assert rows["LATER"]["paired"].startswith("outside") and rows["EARLY"]["paired"].startswith("outside") and not rows["EARLY"]["track"]
+    assert list(rows["A0"])[:9] == ["alarm_id", "alarm_time", "channel", "pos_m", "type", "verdict", "activity", "paired", "track"]
     for n in range(9):
         r = rows[f"A{n}"]
         assert r["paired"] == "yes" and r["feed_messages"] == "5" and r["feed_kinds"] == "digging x5"
@@ -370,7 +373,7 @@ def test_alarms_pair_with_the_feed_however_late_the_export_is(tmp_path, lag, nam
     assert [r["messages"] for r in alone] == ["5"] * 3 and {r["export_covers_its_time"] for r in alone} == {"yes"}
     events = list(csv.DictReader(open(tmp_path / "p" / "feed_events.csv")))
     assert len(events) == 60 and sum(bool(r["alarm_ids"]) for r in events) == 45 and "eventType" in events[0]
-    assert "paired with a feed event" in pair.lines(s, tmp_path / "p")[0]
+    assert "paired with a feed event" in pair.lines(s, tmp_path / "p")[1]
 
 
 def test_pair_says_so_when_nothing_agrees(tmp_path):

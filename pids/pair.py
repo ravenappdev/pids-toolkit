@@ -33,6 +33,8 @@ TRACK = ("eventtrackuuid", "trackuuid", "trackid", "track")
 BIN_M = ("binsize", "binm", "binsizem", "spatialresolution", "dx")
 START_M = ("startingpos", "startpos", "startingposition", "startposition", "startm")
 DISPLAY = ("displaytype", "display", "stream")
+FEED = ("track", "feed_channel", "feed_first", "feed_last", "feed_pos_m", "feed_messages", "feed_kinds", "feed_confidence_max",
+        "seconds_after_feed_first", "seconds_after_feed_last", "metres_apart")       # what a paired alarm's row adds
 GAP_S = 120.0                                # events with no track id, at one place, this close in time are one track
 WINDOW_S = 60.0                              # pairs whose clocks differ by the same amount, to this, agree
 
@@ -93,6 +95,23 @@ def when(doc: dict, zone: float):
     return t - zone if zoneless(said) else t
 
 
+def span(files: list[Path], zone: float) -> tuple[float, float]:
+    """When the log begins and ends, from the first and last message of each file."""
+    times = []
+    for path in files:
+        with open(path, "rb") as f:
+            head = f.readline()
+            f.seek(max(0, path.stat().st_size - (4 << 20)))
+            tail = f.read().splitlines()[-1:]
+        for line in [head] + tail:
+            try:
+                times.append(when(json.loads(line), zone))
+            except (ValueError, AttributeError):
+                pass
+    times = [t for t in times if t is not None]
+    return (min(times), max(times)) if times else (0.0, 0.0)
+
+
 def tracks(files: list[Path], zone: float, within_m: float) -> list[dict]:
     """The feed's events as tracks, in time order: {"id", "channel", "first", "last", "lo", "hi", "events"}."""
     events = []
@@ -132,7 +151,8 @@ def pair(alarms: list[Alarm], feed, out, within_m: float = 250.0, within_s: floa
     message, with its track and alarms), signal/ (a table of signal per alarm) and pair.json, also returned.
 
     `clock_offset` is how far the export's clock reads ahead of the feed's, in seconds; measured when None.
-    An alarm and a track agree when the alarm's time, less that, falls within `within_s` of the track's span.
+    An alarm and a track agree when the alarm's time, less that, falls within `within_s` of the track's span;
+    an alarm whose time, less that, is before the log begins or after it ends is not paired at all.
     `any_channel` pairs by place and time alone, for a list that numbers the fibres differently from the feed.
     """
     if not alarms:
@@ -162,14 +182,15 @@ def pair(alarms: list[Alarm], feed, out, within_m: float = 250.0, within_s: floa
             best = min(np.flatnonzero(agree == agree.max()), key=lambda i: abs(gaps[i]))
             clock_offset = float(np.median(gaps[best:best + agree[best]]))
             measured = int(agree[best])
-    span = (first.min() - within_s, last.max() + within_s) if len(found) else (0.0, 0.0)
+    began, ended = span(files, zone)
     rows, taken, after = [], {}, []
     for n, a in enumerate(alarms):
         at, apart, gap = near(a)
         off = np.abs(gap - clock_offset)
+        inside = began <= a.t - clock_offset <= ended
         row = {"alarm_id": a.id, "alarm_time": stamp(a.t), "channel": a.channel, "pos_m": f"{a.pos_m:.1f}",
-               "type": a.type, "verdict": a.verdict, "activity": a.activity, "paired": "", "track": ""}
-        if len(at) and off.min() <= within_s:
+               "type": a.type, "verdict": a.verdict, "activity": a.activity, "paired": "", **dict.fromkeys(FEED, "")}
+        if inside and len(at) and off.min() <= within_s:
             i = min(range(len(at)), key=lambda i: (off[i], apart[i], abs(a.t - first[at[i]])))
             tr = found[at[i]]
             kinds = Counter(str(find(e["doc"], WHAT) or "") for e in tr["events"])
@@ -184,7 +205,6 @@ def pair(alarms: list[Alarm], feed, out, within_m: float = 250.0, within_s: floa
             after.append(a.t - tr["first"])
             a_first, a_last, a_ch = min(tr["first"], a.t - clock_offset), max(tr["last"], a.t - clock_offset), tr["channel"]
         else:
-            inside = span[0] <= a.t - clock_offset <= span[1]
             row["paired"] = "no feed event at its place and time" if inside else "outside the feed log's time"
             a_first = a_last = a.t - clock_offset
             a_ch = 0 if any_channel else a.channel
@@ -208,7 +228,7 @@ def pair(alarms: list[Alarm], feed, out, within_m: float = 250.0, within_s: floa
               "kinds": "; ".join(f"{k} x{c}" for k, c in Counter(str(find(e["doc"], WHAT) or "") for e in tr["events"]).most_common() if k)}
              for i, tr in enumerate(found) if i not in taken]
     _table(out / "feed_only.csv", alone)
-    _table(out / "feed_events.csv", [{"track": tr["id"], "alarm_ids": "; ".join(taken.get(i, [])), "time": stamp(e["t"]),
+    _table(out / "feed_events.csv", [{"track": tr["id"], "alarm_ids": "; ".join(taken.get(i, [])), "feed_time": stamp(e["t"]),
                                       **flat(e["doc"])} for i, tr in enumerate(found) for e in tr["events"]])
     paired = sum(r["paired"] == "yes" for r in rows)
     outside = sum(r["paired"].startswith("outside") for r in rows)
@@ -216,7 +236,7 @@ def pair(alarms: list[Alarm], feed, out, within_m: float = 250.0, within_s: floa
                "feed_tracks": len(found), "feed_event_messages": sum(len(tr["events"]) for tr in found),
                "feed_only": len(alone), "feed_only_while_export_covers": sum(r["export_covers_its_time"] == "yes" for r in alone),
                "clock_offset_s": round(clock_offset, 1), "clock_offset_from_pairs": measured,
-               "feed_zone_hours": zone / 3600, "times_shown_in_utc_plus_hours": zone_hours, "within_m": within_m, "within_s": within_s}
+               "feed_log_from": stamp(began), "feed_log_to": stamp(ended), "feed_zone_hours": zone / 3600, "times_shown_in_utc_plus_hours": zone_hours, "within_m": within_m, "within_s": within_s}
     if after:
         summary.update(alarm_after_feed_first_s={k: round(float(np.percentile(after, q)), 1)
                                                  for k, q in (("median", 50), ("tenth", 10), ("ninetieth", 90))},
@@ -289,7 +309,8 @@ def _clips(files: list[Path], zone: float, clips: list[dict], within_m: float, o
 def lines(s: dict, out) -> list[str]:
     """The summary in words."""
     inside = s["alarms"] - s["outside_feed_log"]
-    text = [f"{s['alarms']} alarms in the export, {inside} within the feed log's time: {s['paired']} paired with a feed "
+    text = [f"The feed log runs from {s['feed_log_from']} to {s['feed_log_to']} (UTC{s['times_shown_in_utc_plus_hours']:+g} h, as every time here)",
+            f"{s['alarms']} alarms in the export, {inside} within the feed log's time: {s['paired']} paired with a feed "
             f"event, {s['no_feed_event']} with none at their place and time",
             f"{s['feed_tracks']} things the feed followed ({s['feed_event_messages']} event messages): {s['feed_only']} "
             f"have no alarm in the export, {s['feed_only_while_export_covers']} of them while the export was running "
