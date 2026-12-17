@@ -3,15 +3,13 @@
 For every alarm that falls inside the recording, cut the signal before it and around its
 place (a clip), and measure how long before the alarm the signal began and how far its
 peak sits from the reported distance. If a channel's bins have no metres yet, they are
-fitted here from that channel's alarms. The stream's own events (what the controller itself
-said it saw, and where) are listed beside each alarm they fall near.
+fitted here from that channel's alarms. (Alarms against the feed's own events: see pair.)
 """
 
 from __future__ import annotations
 
 import csv
 import dataclasses
-from collections import Counter
 import datetime as dt
 import json
 from pathlib import Path
@@ -108,32 +106,22 @@ def _search(pos: np.ndarray, bins: np.ndarray, rng, tries: int) -> tuple[int, fl
     return best
 
 
-def read(recording, out, layout=None) -> tuple[Waterfall, list[dict]]:
-    """A recording made ready to match: its format worked out (unless a layout is given), its signal decoded
-    into `out`/waterfall, and its own events read. The layout used is saved as `out`/layout.json."""
-    from . import messages, probe, waterfall
+def read(recording, out, layout=None) -> Waterfall:
+    """A recording made ready to match: its format worked out (unless a layout is given) and its signal decoded
+    into `out`/waterfall. The layout used is saved as `out`/layout.json."""
+    from . import probe, waterfall
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     layout = layout or probe.probe(recording)[0]
     layout.save(out / "layout.json")
-    wf = waterfall.decode(recording, layout, out / "waterfall")
-    clock = next(((f.get("scale", 1.0), f.get("add", 0.0)) for f in layout.fields if f["role"] == "time"), (1.0, 0.0))
-    return wf, messages.events(recording, *clock)
-
-
-def _along(wf: Waterfall, channel: int, pos_m: float) -> float:
-    """An alarm's place as the frames measure distance, for a channel whose scale was fitted to the alarms."""
-    said, (bin_m, start_m) = wf.said(channel), wf.scale(channel)
-    return (pos_m - start_m) / bin_m * said[0] + said[1] if said and bin_m else pos_m
+    return waterfall.decode(recording, layout, out / "waterfall")
 
 
 def match(wf: Waterfall, alarms: list[Alarm], out, before: float = BEFORE, after: float = AFTER,
-          half_m: float = HALF_M, clock_offset: float = 0.0, events: list[dict] = ()) -> dict:
+          half_m: float = HALF_M, clock_offset: float = 0.0) -> dict:
     """Write a clip per alarm and matches.csv; returns the summary also saved as match.json.
 
     `clock_offset` is how far the alarm list's clock runs ahead of the signal's, in seconds.
-    `events` are the stream's own (messages.events): those on an alarm's channel, within
-    `half_m` of it and from `before` seconds before it to 30 after, go in alarm_events.csv.
     """
     if not alarms:
         raise ValueError("the alarm list is empty")
@@ -151,11 +139,7 @@ def match(wf: Waterfall, alarms: list[Alarm], out, before: float = BEFORE, after
             wf.calibrate(bin_m, start_m, ch)
             summary["fit"][str(ch)] = {"bin_m": round(bin_m, 4), "start_m": round(start_m, 1),
                                        "agreeing": round(share, 2), "by_chance": round(chance, 2)}
-    rows, leads, misses, linked = [], [], [], []
-    by_channel = {}
-    for e in sorted(events, key=lambda e: e["t"]):
-        by_channel.setdefault(e["channel"], []).append(e)
-    when = {ch: np.array([e["t"] for e in es]) for ch, es in by_channel.items()}
+    rows, leads, misses = [], [], []
     for n, a in enumerate(alarms):
         t = a.t - clock_offset
         z = clip(wf, a.channel, t, a.pos_m, before, after, half_m)
@@ -169,22 +153,10 @@ def match(wf: Waterfall, alarms: list[Alarm], out, before: float = BEFORE, after
         miss = (int(np.argmax(per_bin)) - (z.shape[1] - 1) / 2) * bin_m if seen else None
         name = f"clips/{n:06d}.npy"
         np.save(out / name, z.astype(np.float16))
-        near = []
-        for ch in {a.channel, 0} & set(by_channel):           # 0: events that name no channel
-            lo, hi = np.searchsorted(when[ch], [t - before, t + max(after, 30.0)])
-            place = _along(wf, a.channel, a.pos_m)
-            near += [e for e in by_channel[ch][lo:hi] if abs(e["pos_m"] - place) <= half_m]
-        linked += [{"alarm_id": a.id, "seconds_before_alarm": f"{t - e['t']:.1f}",
-                    "metres_from_alarm": f"{e['pos_m'] - _along(wf, a.channel, a.pos_m):.0f}", **e["fields"]} for e in near]
-        kinds = Counter(e["what"] for e in near if e["what"])
-        sure = [e["sure"] for e in near if e["sure"] is not None]
         rows.append({"clip": name, "alarm_id": a.id, "time_unix": f"{a.t:.3f}", "channel": a.channel,
                      "pos_m": f"{a.pos_m:.1f}", "type": a.type, "verdict": a.verdict, "activity": a.activity,
                      "rate": f"{rate:.4f}", "bin_m": f"{bin_m:.4f}", "lead_s": "" if lead is None else f"{lead:.1f}",
-                     "peak_offset_m": "" if miss is None else f"{miss:.0f}", "peak_sigma": f"{float(z.max()):.1f}",
-                     "events": len(near), "event_kinds": "; ".join(f"{k} x{n}" for k, n in kinds.most_common()),
-                     "event_sure_max": f"{max(sure):.3f}" if sure else "",
-                     "first_event_s": f"{t - min(e['t'] for e in near):.1f}" if near else ""})
+                     "peak_offset_m": "" if miss is None else f"{miss:.0f}", "peak_sigma": f"{float(z.max()):.1f}"})
         if seen:
             leads.append(lead)
             misses.append(abs(miss))
@@ -200,18 +172,12 @@ def match(wf: Waterfall, alarms: list[Alarm], out, before: float = BEFORE, after
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
-    if linked:
-        with open(out / "alarm_events.csv", "w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(f, fieldnames=list(dict.fromkeys(k for r in linked for k in r)))
-            w.writeheader()
-            w.writerows(linked)
     said = any(wf.said(c) and wf.said(c)[0] == wf.scale(c)[0] for c in wf.channels)
     if said and len(leads) < 0.3 * len(rows):
         summary["hint"] = ("Few alarms show signal at their place. The frames give distance along the fibre; if the "
                            "alarm list's place is the pipeline's chainage, name its other distance column with "
                            "--columns, or fit the scale from the alarms with --fit. Check --clock-offset too.")
-    summary.update(alarms=len(alarms), inside_recording=len(rows), with_signal=len(leads), stream_events=len(events),
-                   with_events=sum(r["events"] > 0 for r in rows),
+    summary.update(alarms=len(alarms), inside_recording=len(rows), with_signal=len(leads),
                    scale={str(c): dict(zip(("bin_m", "start_m"), wf.scale(c))) for c in wf.channels if wf.scale(c)[0]})
     if leads:
         summary.update(lead_s_median=round(float(np.median(leads)), 1), lead_s_shortest=round(float(min(leads)), 1),

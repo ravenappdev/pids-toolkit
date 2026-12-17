@@ -1,6 +1,7 @@
 """The toolkit's tests. The self-test is the main one: it walks every step against the simulator."""
 
 import base64
+import csv
 import datetime as dt
 import gzip
 import json
@@ -11,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from pids import alarms, guard, match, messages, model, probe, record, waterfall
+from pids import alarms, guard, match, messages, model, pair, probe, record, waterfall
 from pids.layout import Layout
 from pids.recording import BINARY, TEXT, Recording, Writer, inspect
 from pids.selftest import selftest
@@ -247,29 +248,32 @@ def test_dump_writes_every_message_whole(tmp_path):
 def test_a_stream_that_says_where_its_own_bins_lie(tmp_path, spell, stamp, zone):
     """Whatever the keys' spelling and however the time is written, an alarm finds its signal and the stream's event."""
     rec, event = _typed(tmp_path / "r", spell, stamp)
-    wf, events = match.read(rec, tmp_path / "m")
+    wf = match.read(rec, tmp_path / "m")
     assert wf.channels == [1, 2] and wf.said(2) == (4.08, 260.0)
     assert abs(wf.span(2)[0] - 1.8e9) < 1e-3                                # the frame's own time, its zone found
     alarm = alarms.Alarm(id="A7", t=1.8e9 + 900, pos_m=260.0 + 4.08 * 300, channel=2)
     far = alarms.Alarm(id="A8", t=1.8e9 + 900, pos_m=260.0 + 4.08 * 500, channel=2)
-    s = match.match(wf, [alarm, far], tmp_path / "m", events=events)
-    assert s["fit"] == {} and s["inside_recording"] == 2 and s["with_events"] == 1
-    rows = {r["alarm_id"]: r for r in __import__("csv").DictReader(open(tmp_path / "m" / "matches.csv"))}
-    assert abs(float(rows["A7"]["peak_offset_m"])) <= 2 * 4.08 and rows["A7"]["event_kinds"] == "digging x1"
-    assert rows["A8"]["events"] == "0" and float(rows["A7"]["peak_sigma"]) > 10 * float(rows["A8"]["peak_sigma"])
-    linked = list(__import__("csv").DictReader(open(tmp_path / "m" / "alarm_events.csv")))
-    assert [(r["alarm_id"], r["seconds_before_alarm"], r["metres_from_alarm"]) for r in linked] == [("A7", "5.0", "0")]
+    s = match.match(wf, [alarm, far], tmp_path / "m")
+    assert s["fit"] == {} and s["inside_recording"] == 2
+    rows = {r["alarm_id"]: r for r in csv.DictReader(open(tmp_path / "m" / "matches.csv"))}
+    assert abs(float(rows["A7"]["peak_offset_m"])) <= 2 * 4.08
+    assert float(rows["A7"]["peak_sigma"]) > 10 * float(rows["A8"]["peak_sigma"])
+    messages.dump(rec, tmp_path / "d")                                      # and paired from the dump, as on site
+    assert pair.pair([alarm, far], tmp_path / "d", tmp_path / "p", say=lambda s: None)["paired"] == 1
+    rows = {r["alarm_id"]: r for r in csv.DictReader(open(tmp_path / "p" / "pairs.csv"))}
+    assert (rows["A7"]["seconds_after_feed_first"], rows["A7"]["metres_apart"], rows["A7"]["feed_kinds"]) == ("5.0", "0", "digging x1")
+    assert rows["A8"]["paired"].startswith("no feed event") and int(rows["A8"]["signal_lines"]) > 0
+    assert abs(float(rows["A7"]["signal_peak_metres_apart"])) <= 2 * 4.08 and float(rows["A7"]["signal_peak"]) > float(rows["A8"]["signal_peak"])
 
 
 def test_frames_in_fibre_distance_and_alarms_in_chainage(tmp_path):
-    """With --fit the alarms' own places set the scale, and the stream's events are still found by the frames'."""
+    """With --fit the alarms' own places set the scale."""
     rec, _ = _typed(tmp_path / "r")
-    wf, events = match.read(rec, tmp_path / "m")
+    wf = match.read(rec, tmp_path / "m")
     wf.forget()
     wf.calibrate(-4.08, 90_000.0, 2)                                        # as a fit would: chainage falling along the fibre
     alarm = alarms.Alarm(id="A7", t=1.8e9 + 900, pos_m=90_000.0 - 4.08 * 300, channel=2)
-    s = match.match(wf, [alarm], tmp_path / "m", events=events)
-    assert s["with_signal"] == 1 and s["with_events"] == 1
+    assert match.match(wf, [alarm], tmp_path / "m")["with_signal"] == 1
 
 
 def test_json_signal_among_messages_with_more_fields(tmp_path):
@@ -311,3 +315,74 @@ def test_the_distance_fit_finds_a_fibre_either_way_and_refuses_chance(tmp_path, 
     shuffled = [alarms.Alarm(a.id, a.t, p, 1) for a, p in zip(found, rng.permutation([a.pos_m for a in found]))]
     with pytest.raises(ValueError, match="do not agree"):
         match.calibrate(wf, 1, shuffled)
+
+
+def _feed(folder, lag=0.0, named=True, received=True, stamp=None):
+    """A dumped feed of made-up messages: twelve things the fibre saw, each five event messages over forty seconds
+    and a bump in the signal, and the alarms an export holds for nine of them, `lag` seconds late."""
+    folder.mkdir(parents=True)
+    stamp = stamp or (lambda t: dt.datetime.fromtimestamp(t + 19800, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3])
+    t0, listed = 1.8e9, []
+    with open(folder / "event.jsonl", "w") as ev, open(folder / "fibreshot.jsonl", "w") as sig:
+        for n in range(12):
+            first, pos = t0 + 600 * n, 260.0 + 4.08 * (300 + 400 * n)
+            for k in range(5):
+                doc = {"objectType": "event", "eventType": "digging", "channel": 1, "position": pos + k, "confidence": 0.2 * k,
+                       "time": stamp(first + 10 * k), "eventTrackUuid": f"track-{n}" if named else ""}
+                ev.write(json.dumps({**doc, **({"_received": first + 10 * k + 0.3} if received else {})}) + "\n")
+            for k in range(-30, 60):
+                amps = [0.1] * 5663
+                amps[300 + 400 * n] = 5.0 + k / 100
+                doc = {"objectType": "fibreshot", "channel": 1, "time": stamp(first + k), "binSize": 4.08, "startingPos": 260.0,
+                       "numAmplitudes": 5663, "displayType": "stream1", "amplitudes": amps}
+                sig.write(json.dumps({**doc, **({"_received": first + k + 0.3} if received else {})}) + "\n")
+            if n < 9:
+                listed.append(alarms.Alarm(id=f"A{n}", t=first + 20 + lag, pos_m=pos + 30, channel=1, type="Digging"))
+    (folder / "sent_message.jsonl").write_text('{"action": "subscribe"}\n')
+    (folder / "other.jsonl").write_text('{"text": "hello"}\n')
+    listed.append(alarms.Alarm(id="NOWHERE", t=t0 + 20 + lag, pos_m=90_000.0, channel=1))        # no feed event at its place
+    listed.append(alarms.Alarm(id="LATER", t=t0 + 90_000, pos_m=260.0 + 4.08 * 300, channel=1))   # after the log ends
+    return sorted(listed, key=lambda a: a.t)
+
+
+@pytest.mark.parametrize("lag, named, received", [(0.0, True, True), (240.0, True, True), (240.0, False, True),
+                                                   (-19800.0 + 240, True, True), (240.0, True, False)])
+def test_alarms_pair_with_the_feed_however_late_the_export_is(tmp_path, lag, named, received):
+    """An export minutes behind the feed, on a clock in another zone, and missing alarms the feed showed."""
+    listed = _feed(tmp_path / "dump", lag, named, received)
+    s = pair.pair(listed, tmp_path / "dump", tmp_path / "p", say=lambda s: None)
+    assert (s["paired"], s["no_feed_event"], s["outside_feed_log"]) == (9, 1, 1), s
+    assert (s["feed_tracks"], s["feed_only"]) == (12, 3) and s["feed_zone_hours"] == 5.5
+    # how far the alarm's time lies outside its track's forty seconds: nothing, after its end, or before its start
+    assert s["clock_offset_s"] == pytest.approx(0 if lag == 0 else lag - 20 if lag > 0 else lag + 20, abs=1), s
+    rows = {r["alarm_id"]: r for r in csv.DictReader(open(tmp_path / "p" / "pairs.csv"))}
+    assert rows["NOWHERE"]["paired"].startswith("no feed event") and rows["LATER"]["paired"].startswith("outside")
+    for n in range(9):
+        r = rows[f"A{n}"]
+        assert r["paired"] == "yes" and r["feed_messages"] == "5" and r["feed_kinds"] == "digging x5"
+        assert float(r["seconds_after_feed_first"]) == pytest.approx(20 + lag, abs=0.5) and abs(float(r["metres_apart"]) - 28) <= 1
+        assert named is False or r["track"] == f"track-{n}"
+        assert int(r["signal_lines"]) >= 80 and abs(float(r["signal_peak_metres_apart"]) + 30) <= 4.08
+        clip = list(csv.reader(open(tmp_path / "p" / r["signal_file"])))
+        assert clip[0][:4] == ["time", "time_unix", "channel", "display"] and len(clip) == 1 + int(r["signal_lines"])
+        assert max(float(v) for v in clip[1][4:]) >= 4.7 and clip[1][3] == "stream1"
+    alone = list(csv.DictReader(open(tmp_path / "p" / "feed_only.csv")))
+    assert [r["messages"] for r in alone] == ["5"] * 3 and {r["export_covers_its_time"] for r in alone} == {"yes"}
+    events = list(csv.DictReader(open(tmp_path / "p" / "feed_events.csv")))
+    assert len(events) == 60 and sum(bool(r["alarm_ids"]) for r in events) == 45 and "eventType" in events[0]
+    assert "paired with a feed event" in pair.lines(s, tmp_path / "p")[0]
+
+
+def test_pair_says_so_when_nothing_agrees(tmp_path):
+    _feed(tmp_path / "dump")
+    far = [alarms.Alarm(id="X", t=1.8e9 + 20, pos_m=1e6, channel=1)]
+    s = pair.pair(far, tmp_path / "dump", tmp_path / "p", signal=False, say=lambda s: None)
+    assert s["paired"] == 0 and s["clock_offset_s"] == 0 and not (tmp_path / "p" / "signal").exists()
+    assert any("Few alarms paired" in line for line in pair.lines(s, tmp_path / "p"))
+    other = [alarms.Alarm(id=f"B{n}", t=1.8e9 + 600 * n + 20, pos_m=260.0 + 4.08 * (300 + 400 * n), channel=7) for n in range(4)]
+    assert pair.pair(other, tmp_path / "dump", tmp_path / "p", say=lambda s: None)["paired"] == 0     # the list calls the fibre 7
+    s = pair.pair(other, tmp_path / "dump", tmp_path / "p", any_channel=True, say=lambda s: None)
+    rows = list(csv.DictReader(open(tmp_path / "p" / "pairs.csv")))
+    assert s["paired"] == 4 and {r["feed_channel"] for r in rows} == {"1"} and all(int(r["signal_lines"]) for r in rows)
+    with pytest.raises(ValueError, match="no .jsonl"):
+        pair.pair(far, tmp_path / "nothing", tmp_path / "p")

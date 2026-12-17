@@ -1,4 +1,4 @@
-"""A stream that speaks JSON: its messages by kind, written out whole, and its events found.
+"""A stream that speaks JSON: its messages by kind, written out whole.
 
 Such a stream usually names each message's kind in a key of its own ("objectType", "type"):
 one kind carries the signal, a long list of numbers, and others carry events and status.
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import base64
 import csv
-import datetime as dt
 import json
 import re
 import zlib
@@ -19,7 +18,6 @@ from pathlib import Path
 from typing import Iterator
 
 from . import say
-from .layout import seconds
 from .recording import BINARY, IMAGE, KIND_NAMES, SENT, Frame, Recording
 
 KIND = ("objecttype", "messagetype", "msgtype", "type", "kind")
@@ -155,26 +153,3 @@ def dump(recording: Recording, out, minutes: tuple | None = None) -> dict:
     (out / "fields.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return dict(counts)
 
-
-def events(recording: Recording, scale: float = 1.0, add: float = 0.0) -> list[dict]:
-    """The stream's own events: messages with a place and no signal. Each is {"t", "channel", "pos_m", "what",
-    "sure", "fields"}. `scale` and `add` turn the message's time into unix seconds, as the layout's time field does;
-    a time that cannot be read is the arrival time.
-    """
-    found = []
-    for frame, doc in read(recording):
-        if not isinstance(doc, dict) or frame.kind == SENT or any(isinstance(v, list) and len(v) > LONG for v in doc.values()):
-            continue
-        pos = find(doc, POSITION)
-        if not isinstance(pos, (int, float)) or isinstance(pos, bool):
-            continue
-        try:
-            t = seconds(find(doc, TIME)) * scale + add
-        except (TypeError, ValueError):
-            t = frame.t
-        channel, sure = find(doc, CHANNEL), find(doc, SURE)
-        found.append({"t": t, "channel": int(channel) if isinstance(channel, (int, float)) else 0, "pos_m": float(pos),
-                      "what": str(find(doc, WHAT) or ""), "sure": float(sure) if isinstance(sure, (int, float)) else None,
-                      "fields": {"_received": round(frame.t, 6),
-                                 "_time_utc": dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat(), **flat(doc)}})
-    return found

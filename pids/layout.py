@@ -27,6 +27,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import re
 import zlib
 from dataclasses import asdict, dataclass, field
 from typing import Iterable, Iterator, NamedTuple
@@ -60,6 +61,17 @@ def seconds(value) -> float:
         from .alarms import parse_time                       # day-first dates, 12-hour times, "GMT+0530"
         return parse_time(text, dt.timezone.utc)
     return (when if when.tzinfo else when.replace(tzinfo=dt.timezone.utc)).timestamp()
+
+
+def zoneless(value) -> bool:
+    """Text that gives a time and names no zone."""
+    if not isinstance(value, str):
+        return False
+    try:
+        float(value)
+        return False
+    except ValueError:
+        return not re.search(r"(Z|[+-]\d{2}:?\d{2}|UTC|GMT)\s*$", value.strip(), re.I)
 
 
 def dig(doc, path: str):

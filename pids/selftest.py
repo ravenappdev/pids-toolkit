@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import alarms, guard, har, live, match, messages, model, probe, record, say, waterfall
+from . import alarms, guard, har, live, match, messages, model, pair, probe, record, say, waterfall
 from .doctor import doctor
 from .layout import Layout
 from .recording import BINARY, SENT, TEXT, Recording, Writer
@@ -178,7 +178,7 @@ def _har(c):
 
 
 def _messages(c):
-    """A controller that speaks JSON messages by kind, as real ones do: dump them whole, then match with nothing given."""
+    """A controller that speaks JSON messages by kind, as real ones do: dump them whole, then pair the export with them."""
     sc = Scenario(seed=5, bins=1500, every=5.0, hours=0.3)
     ctl = Controller(sc, "typed", SPEED).start(host="127.0.0.1", port=0)
     try:
@@ -192,14 +192,13 @@ def _messages(c):
     with open(c.out / "typed_dump" / "fibreshot.jsonl", encoding="utf-8") as f:
         first = json.loads(f.readline())
     assert len(first["amplitudes"]) == first["numAmplitudes"] == sc.bins, first["numAmplitudes"]
-    wf, events = match.read(rec, c.out / "typed_match")
-    assert all(wf.said(ch) == (sc.bin_m, 0.0) for ch in wf.channels), [wf.said(ch) for ch in wf.channels]
     listed, _ = alarms.load(c.out / "typed_alarms.csv")
-    s = match.match(wf, listed, c.out / "typed_match", clock_offset=sc.clock_offset, events=events)
-    assert not s["fit"] and s["inside_recording"] >= 10 and s["with_events"] >= 0.9 * s["inside_recording"], s
-    assert s["with_signal"] >= 0.8 * s["inside_recording"], s
-    return (f"{sum(counts.values())} messages of {len(counts)} kinds written whole; {s['inside_recording']} alarms matched "
-            f"at the frames' own {sc.bin_m} m a bin, {s['with_events']} with the controller's events beside them")
+    s = pair.pair(listed, c.out / "typed_dump", c.out / "typed_pair", say=lambda s: None)
+    inside = s["alarms"] - s["outside_feed_log"]
+    assert inside >= 10 and s["paired"] >= 0.9 * inside and s["alarms_with_signal"] >= 0.9 * inside, s
+    assert abs(s["clock_offset_s"] - (sc.clock_offset + 3)) < 5, s          # the export's clock, and the event 3 s before its alarm
+    return (f"{sum(counts.values())} messages of {len(counts)} kinds written whole; {s['paired']} of {inside} alarms paired "
+            f"with the feed's own events, the export found {s['clock_offset_s']:g} s behind, each with its signal")
 
 
 def _guard(c):

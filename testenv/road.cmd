@@ -27,6 +27,7 @@ rem The alarm list, as an operator would export it, then the four commands and w
 curl.exe -sS -f -o "%OUT%\alarm_export.csv" http://%C%:8080/export/alarms.csv || goto :failed
 %PIDS% alarms "%OUT%\alarm_export.csv" --out "%OUT%\alarms" || goto :failed
 %PIDS% dump "%OUT%\recording" --minutes 0 2 --out "%OUT%\dump" || goto :failed
+%PIDS% pair "%OUT%\dump" "%OUT%\alarm_export.csv" --out "%OUT%\pair" || goto :failed
 %PIDS% match "%OUT%\recording" "%OUT%\alarm_export.csv" --clock-offset 7 --out "%OUT%\match" || goto :failed
 %PIDS% train "%OUT%\match" --out "%OUT%\model" || goto :failed
 %PIDS% live %WS% %SEND% --layout "%OUT%\match\layout.json" --model "%OUT%\model\model.joblib" --seconds 300 --out "%OUT%\live" || goto :failed

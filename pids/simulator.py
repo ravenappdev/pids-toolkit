@@ -345,7 +345,7 @@ class Controller:
                     text = json.dumps({"objectType": "event", "objectTypeVersion": 1, "eventType": a["type"].lower(),
                                        "channel": a["channel"], "position": round(a["pos"], 3),
                                        "time": _stamp(sc.t0 + a["t"] - 3), "confidence": 0.5, "width": 12.0,
-                                       "velocity": 0, "eventTrackUuid": ""})
+                                       "velocity": 0, "eventTrackUuid": f"00000000-0000-4000-8000-{a['event']:012d}"})
                     await asyncio.gather(*(self._send(c, text) for c in list(self._ws)))
                 text = json.dumps({"type": "alarm", **sc.alarm_record(a)})
                 await asyncio.gather(*(self._send(c, text) for c, s in list(self._ws.items()) if s["alarms"]))

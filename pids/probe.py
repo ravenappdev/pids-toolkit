@@ -16,7 +16,7 @@ from collections import Counter
 
 import numpy as np
 
-from .layout import Layout, dig, reframe, seconds
+from .layout import Layout, dig, reframe, seconds, zoneless
 from .recording import BINARY, TEXT, Recording
 
 DAY = 86400.0
@@ -331,16 +331,6 @@ def _clock(v: np.ndarray, rx: np.ndarray, zoneless: bool) -> dict | None:
     return None
 
 
-def _zoneless(value) -> bool:
-    if not isinstance(value, str):
-        return False
-    try:
-        float(value)
-        return False
-    except ValueError:
-        return not re.search(r"(Z|[+-]\d{2}:?\d{2}|UTC|GMT)\s*$", value.strip(), re.I)
-
-
 def _json_fields(docs: list, rx: np.ndarray, signal: str) -> list:
     fields, seen = [], set()
 
@@ -364,7 +354,7 @@ def _json_fields(docs: list, rx: np.ndarray, signal: str) -> list:
         if v is None:
             continue
         if role == "time":
-            clock = _clock(v, rx, _zoneless(first))
+            clock = _clock(v, rx, zoneless(first))
             if clock:
                 take("time", path, **clock)
         elif role == "channel" and (v == v.astype(int)).all():

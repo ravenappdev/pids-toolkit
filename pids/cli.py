@@ -3,7 +3,8 @@
     record     record the stream exactly as it arrives, until Ctrl-C
     dump       write a recording out as JSON, every message whole, one file per kind
     alarms     read an alarm list (CSV or Excel) and say what each column was taken to be
-    match      give every alarm its signal and the stream's own events around it
+    pair       pair the alarm list with the dumped feed by place and time: each alarm's
+               feed event and signal, and what the feed showed that the list does not
 
     doctor     what this desktop is, and whether the bundle is intact
     selftest   prove the install end to end on made-up data
@@ -12,8 +13,9 @@ And for when something needs a closer look, or for what comes next:
 
     inspect    a recording's frames raw            har       trace a page's data in a DevTools export
     probe      work out a recording's format       decode    turn a recording into a waterfall
-    picture    draw part of a waterfall            train     train and test a first model
-    live       judge alarms as they arrive         simulate  a stand-in controller, away from the plant
+    picture    draw part of a waterfall            match     cut each alarm's signal for a model
+    train      train and test a first model        live      judge alarms as they arrive
+    simulate   a stand-in controller, away from the plant
 """
 
 from __future__ import annotations
@@ -164,9 +166,9 @@ def _match(a):
     from .recording import Recording
     from .waterfall import Waterfall, picture
     found, _ = alarms.load(a.alarms, **_alarm_how(a))
-    out, events = Path(a.out), []
+    out = Path(a.out)
     if (Path(a.source) / "recording.json").exists():          # a recording: work out its format and decode it here
-        wf, events = read(Recording(a.source), out, Layout.load(a.layout) if a.layout else None)
+        wf = read(Recording(a.source), out, Layout.load(a.layout) if a.layout else None)
         for ch in wf.channels:
             said = wf.said(ch)
             print(f"channel {ch}: {(wf.span(ch)[1] - wf.span(ch)[0]) / 60:.1f} minutes, {wf.info(ch)['bins']} bins"
@@ -177,14 +179,22 @@ def _match(a):
         wf.forget()
     if a.bin_m:
         wf.calibrate(a.bin_m, a.start_m)
-    s = match(wf, found, a.out, a.before, a.after, a.half_m, a.clock_offset, events)
+    s = match(wf, found, a.out, a.before, a.after, a.half_m, a.clock_offset)
     for ch in wf.channels:
         picture(wf, Path(a.out) / f"alarms_channel{ch}.png", ch,
                 marks=[(x.t - a.clock_offset, x.pos_m, x.verdict[:1].upper() or "?") for x in found if x.channel == ch])
     print(json.dumps(s, indent=1))
     if s.get("lead_s_shortest", 1) < 0:
         print("Some alarms come BEFORE their signal: the two clocks differ. Try --clock-offset.")
-    print(f"One row per alarm in {out / 'matches.csv'}" + (f"; its events in {out / 'alarm_events.csv'}" if s["with_events"] else ""))
+    print(f"One row per alarm in {out / 'matches.csv'}")
+
+
+def _pair(a):
+    from . import alarms
+    from .pair import lines, pair
+    found, _ = alarms.load(a.alarms, **_alarm_how(a))
+    s = pair(found, a.feed, a.out, a.within_m, a.within_s, a.clock_offset, a.zone, not a.no_signal, a.any_channel)
+    print("\n".join(lines(s, a.out)))
 
 
 def _train(a):
@@ -275,7 +285,19 @@ def main(argv=None) -> int:
     p.add_argument("--minutes", type=float, nargs=2, metavar=("FROM", "TO"), help="minutes from the start")
     p.add_argument("--km", type=float, nargs=2, metavar=("FROM", "TO"))
 
-    p = command("match", _match, "Give every alarm its signal, and the stream's own events around it.", "out/match")
+    p = command("pair", _pair, "Pair the alarm list with the feed's own log, by place and time.", "out/pair")
+    p.add_argument("feed", help="the folder 'dump' wrote, or one .jsonl file of the feed's messages")
+    p.add_argument("alarms")
+    p.add_argument("--within-m", type=float, default=250.0, help="how far an alarm may lie from its feed event (default 250)")
+    p.add_argument("--within-s", type=float, default=300.0, help="how far in time, once the clocks agree (default 300)")
+    p.add_argument("--clock-offset", type=float, help="seconds the alarm list's clock reads ahead of the feed's "
+                   "(default: measured from the pairs)")
+    p.add_argument("--any-channel", action="store_true", help="pair by place and time alone, when the list numbers "
+                   "the fibres differently from the feed")
+    p.add_argument("--no-signal", action="store_true", help="do not cut each alarm's signal out of the feed")
+    alarm_options(p)
+
+    p = command("match", _match, "Cut every alarm's signal from a recording, for a model.", "out/match")
     p.add_argument("source", help="a recording (its format is worked out here), or a waterfall that 'decode' wrote")
     p.add_argument("alarms")
     p.add_argument("--layout", help="a layout.json corrected by hand, instead of working the format out")
