@@ -6,8 +6,8 @@ controller, alarm server or other plant machine.
 ## What it is
 
 A command-line toolkit, written in Python, that helps a visiting team to: read the alarm
-lists the PIDS exports; record the waterfall data the PIDS web screen already receives, to
-learn its format; and line recorded signal up with alarms and try a first classifier.
+lists the PIDS exports; record the waterfall data the PIDS web screen already receives and
+write it out as JSON; and line recorded signal up with alarms and try a first classifier.
 
 The folder holds everything it needs, including its own copy of Python. All of the
 toolkit's own code is in the `pids` folder as plain, readable Python.
@@ -29,8 +29,6 @@ toolkit's own code is in the `pids` folder as plain, readable Python.
 - **Writes only where told**: the folder given with `--out` (by default `out\` in the
   current folder). It never changes its own files, so `pids.cmd doctor` can check every
   shipped file against `MANIFEST.sha256` at any time.
-- **Screen capture** (`record screen`) takes pictures of this desktop's own screen, only
-  while the command runs.
 
 ## What is in the folder
 
@@ -47,8 +45,8 @@ The libraries are under permissive licences (BSD, MIT, Apache 2.0, PSF and simil
 
 ## Steps (about two minutes)
 
-1. Check the zip against the SHA-256 sent separately: `certutil -hashfile pids-0.1.0.zip SHA256`.
-2. Scan it with your usual antivirus, then unzip it anywhere the user can write, for example `D:\pids-0.1.0`.
+1. Check the zip against the SHA-256 sent separately: `certutil -hashfile pids-0.2.0.zip SHA256`.
+2. Scan it with your usual antivirus, then unzip it anywhere the user can write, for example `D:\pids-0.2.0`.
 3. In a Command Prompt in that folder run `pids.cmd doctor`. One line reads
    "all N files match the manifest".
 4. Run `pids.cmd selftest`. It exercises every function on made-up data, on this computer
@@ -63,6 +61,6 @@ Delete the folder. Nothing else was changed.
 
 To record the waterfall stream the desktop must reach the address the waterfall web screen
 uses, with the same access a browser has. If the desktop is kept off that network, the team
-will work from alarm lists and from pictures of a screen showing the waterfall.
+will work from alarm lists alone.
 `record udp://:PORT` needs an inbound firewall rule for that port, which only an
 administrator can add.

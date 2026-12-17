@@ -37,12 +37,6 @@ def _windows() -> dict:
     ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
     out["memory"] = f"{m.total / 2 ** 30:.1f} GB, {m.free / 2 ** 30:.1f} GB free"
     out["administrator"] = "yes" if ctypes.windll.shell32.IsUserAnAdmin() else "no"
-    try:                                                      # as a screen recording sees it: real pixels, whatever the scaling
-        import mss
-        with mss.mss() as grabber:
-            out["screen"] = "; ".join(f"{m['width']} x {m['height']} at {m['left']},{m['top']}" for m in grabber.monitors[1:])
-    except Exception as e:
-        out["screen"] = f"not readable ({type(e).__name__})"
 
     def reg(root, key, name=None):
         try:

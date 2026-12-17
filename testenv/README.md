@@ -7,7 +7,7 @@ as it would be handed over.
 | Piece | What it is |
 |---|---|
 | `stack.yaml` | A private network with no internet gateway, the Windows desktop (4 cores, 16 GB), the controller (Linux), and one bucket as the transfer path. Reached only through Systems Manager. |
-| `road.cmd` | The whole road on the desktop: `doctor`, `selftest`, then every way in recorded at once (stream, byte stream, datagrams, polled page, screen) and carried through to a model and live verdicts. |
+| `road.cmd` | The whole road on the desktop: `doctor`, `selftest`, then every way in recorded at once (stream, byte stream, datagrams, polled page), the four commands, and on to a model and live verdicts. |
 | `subscribe.json` | What the stand-in's page sends to start its stream, in the form `pids har` writes it. |
 
 ## What the rig is not
@@ -32,11 +32,13 @@ python build.py
    (`curl.exe --ssl-no-revoke`: an offline machine cannot look up certificate revocation),
    check its SHA-256, and unpack it with `tar -xf`. As administrator, once: a non-admin user
    who logs in by itself, and an inbound firewall rule for UDP 9001.
-3. As that user, **inside its logged-in session** (a scheduled task with an interactive
-   principal; screen capture needs a desktop):
-   `road.cmd C:\pids-0.1.0 <controller ip> C:\out <screen width> <screen height>`.
-   `pids.cmd doctor` prints the screen's size. It takes about half an hour and ends with
-   `ROAD COMPLETE`.
+3. As that user: `road.cmd C:\pids-0.2.0 <controller ip> C:\out`. It takes about half an hour
+   and ends with `ROAD COMPLETE`.
+
+Add `--format typed` to the controller for a stream of JSON messages by kind, the signal one
+saying where its own bins lie, as real controllers send. To test an address given with the
+wrong scheme, or a server that speaks only old TLS, put a TLS front before the controller's
+port; `tests/` does both on 127.0.0.1.
 
 ## Take it down
 

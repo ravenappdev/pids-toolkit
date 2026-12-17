@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
-BINARY, TEXT, SENT, IMAGE = range(4)   # received bytes, received text, text we sent, a screen picture
+BINARY, TEXT, SENT, IMAGE = range(4)   # received bytes, received text, text we sent; 3 is no longer written
 KIND_NAMES = ("binary", "text", "sent", "image")
 _HEAD = struct.Struct("<dBI")          # arrival time, kind, length
 _META = "recording.json"

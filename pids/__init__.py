@@ -5,7 +5,7 @@ lines it up with the alarm list, and trains and times a genuine-versus-nuisance 
 Everything runs on one desktop with no internet and talks only to plant addresses.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 
 def say(text: str) -> None:

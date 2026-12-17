@@ -71,6 +71,18 @@ def _jsonb64(ch, seq, t, line, bin_m):
                        "data": base64.b64encode(small.tobytes()).decode()})
 
 
+def _stamp(t):
+    """A time as a controller that keeps local time writes it: no zone."""
+    return dt.datetime.fromtimestamp(t, IST).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
+
+
+def _typed(ch, seq, t, line, bin_m):
+    """JSON messages that name their kind, the signal one saying where its own bins lie."""
+    return json.dumps({"objectType": "fibreshot", "objectTypeVersion": 1, "channel": ch, "time": _stamp(t),
+                       "binSize": bin_m, "startingPos": 0.0, "numAmplitudes": len(line), "displayType": "stream",
+                       "amplitudes": (line / 1000.0).round(4).tolist()})
+
+
 # name: encoder, then what a correct probe must find (unwrap steps, value offset, value dtype)
 FORMATS = {
     "wfl1":    (_wfl1,    [],                         WFL1.size,  "<u2"),
@@ -78,6 +90,7 @@ FORMATS = {
     "i16zlib": (_i16zlib, ["zlib"],                   I16Z.size,  "<i2"),
     "json":    (_json,    ["json:amplitude"],         None,       None),
     "jsonb64": (_jsonb64, ["json:data", "base64"],    0,          "|u1"),
+    "typed":   (_typed,   ["json:amplitudes"],        None,       None),
 }
 
 
@@ -248,7 +261,7 @@ class Controller:
     """Serves a scenario. `speed` runs its clock faster than the wall's, for short tests."""
 
     def __init__(self, scenario, fmt="wfl1", speed=1.0):
-        self.sc, self.encode, self.speed = scenario, FORMATS[fmt][0], speed
+        self.sc, self.encode, self.speed, self.typed = scenario, FORMATS[fmt][0], speed, fmt == "typed"
         self.port = self.tcp_port = None
         self._latest, self._polled = b"", -1e9
         self._stop = None
@@ -328,6 +341,12 @@ class Controller:
                     udp[0].sendto(raw, udp[1])
             up = sc.raised(t)
             for a in up[sent:]:
+                if self.typed:                                # the controller's own event, a little before the alarm
+                    text = json.dumps({"objectType": "event", "objectTypeVersion": 1, "eventType": a["type"].lower(),
+                                       "channel": a["channel"], "position": round(a["pos"], 3),
+                                       "time": _stamp(sc.t0 + a["t"] - 3), "confidence": 0.5, "width": 12.0,
+                                       "velocity": 0, "eventTrackUuid": ""})
+                    await asyncio.gather(*(self._send(c, text) for c in list(self._ws)))
                 text = json.dumps({"type": "alarm", **sc.alarm_record(a)})
                 await asyncio.gather(*(self._send(c, text) for c, s in list(self._ws.items()) if s["alarms"]))
             sent = len(up)
@@ -335,6 +354,9 @@ class Controller:
                 health = t
                 text = json.dumps({"type": "health", "unit": "U07", "laser_ok": True, "fibre_break_m": None,
                                    "temp_c": round(41 + math.sin(t / 60), 1), "ts": sc.t0 + t})
+                if self.typed:
+                    text = json.dumps({"objectType": "status", "objectTypeVersion": 1, "optics": {
+                        "label": "Optics", "laser": {"label": "Laser status", "type": "number", "units": "", "value": 1}}})
                 await asyncio.gather(*(self._send(c, text) for c in list(self._ws)))
 
     async def serve(self, host="127.0.0.1", port=8080, tcp_port=None, udp=None, ready=None):

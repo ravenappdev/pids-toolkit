@@ -4,7 +4,6 @@
     http://host/path   an address fetched over and over, for a page that polls (https:// too)
     tcp://host:port    a plain byte stream
     udp://:port        datagrams sent or broadcast to this desktop
-    screen             pictures of this desktop's own screen, when the stream cannot be reached
 
 Read-only: it sends nothing but the messages the page itself sends to subscribe (`send`).
 """
@@ -15,16 +14,20 @@ import http.client
 import socket
 import ssl
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from . import guard, say
-from .recording import BINARY, IMAGE, SENT, TEXT, Writer
+from .recording import BINARY, SENT, TEXT, Writer
 
 
-def _tls(insecure: bool) -> ssl.SSLContext:
+def _tls(insecure: bool, old: bool = False) -> ssl.SSLContext:
     ctx = ssl.create_default_context()
     if insecure:                       # plant equipment often carries a certificate no authority signed
         ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    if old:                            # and older TLS than Python's defaults allow, which a browser may still accept
+        ctx.minimum_version = ssl.TLSVersion.TLSv1
+        ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+        ctx.options |= getattr(ssl, "OP_LEGACY_SERVER_CONNECT", 0x4)
     return ctx
 
 
@@ -34,16 +37,64 @@ def _pause(until: float):
         time.sleep(min(0.2, max(0.0, until - time.monotonic())))
 
 
-def _ws(url, send, headers, insecure, **_):
+_ROUTES: dict[str, tuple[str, bool]] = {}      # address as given -> (scheme, old TLS) that answered
+
+
+def _open_ws(url: str, headers: dict, protocols, insecure: bool):
+    """A WebSocket to `url`, however the far end speaks: the scheme given, else the other one, else old TLS.
+
+    "wss" on a plain port fails as "EOF occurred in violation of protocol", "ws" on a TLS port as "no valid
+    HTTP response", and an old server refuses Python's newer TLS. Same host and port every time; what
+    answers is remembered for reconnects. An HTTP answer (401, 403, 404) means the route is right and the
+    request is not, so it is not tried another way.
+    """
+    from websockets.exceptions import InvalidStatus
     from websockets.sync.client import connect
     u = urlsplit(url)
-    secure = u.scheme == "wss"
+    port = u.port or (443 if u.scheme == "wss" else 80)
+    other = "ws" if u.scheme == "wss" else "wss"
+    routes = [_ROUTES[url]] if url in _ROUTES else [(u.scheme, False), (other, False), ("wss", True)]
+    failed = []
+    for scheme, old in routes:
+        target = urlunsplit((scheme, f"{u.hostname}:{port}", u.path, u.query, ""))
+        sock = guard.connect(u.hostname, port)
+        try:
+            ws = connect(target, sock=sock, ssl=_tls(insecure, old) if scheme == "wss" else None, open_timeout=10, close_timeout=2,
+                         additional_headers=headers or None, subprotocols=protocols, max_size=None, proxy=None)
+        except InvalidStatus as e:
+            sock.close()
+            raise ConnectionError(f"{target} answered HTTP {e.response.status_code}. {_hint(e.response.status_code)}") from None
+        except Exception as e:                          # noqa: BLE001  each way that fails is reported below
+            sock.close()
+            failed.append(f"{target}{' with old TLS' if old else ''}: {type(e).__name__}: {e}")
+            continue
+        if url not in _ROUTES:
+            _ROUTES[url] = scheme, old
+            if (scheme, old) != (u.scheme, False):
+                say(f"connected as {target}{' with old TLS (TLS 1.0+, any cipher)' if old else ''}; "
+                    f"{url} as given did not answer")
+        return ws
+    hint = ("The certificate is not signed by an authority this desktop knows: run again with --insecure."
+            if any("CERTIFICATE_VERIFY_FAILED" in f for f in failed) else
+            f"Check the address in DevTools, and that this desktop may reach it: pids doctor --reach {u.hostname}:{port}")
+    raise ConnectionError("no way in. " + " | ".join(failed) + ". " + hint)
+
+
+def _hint(status: int) -> str:
+    if status in (401, 403):
+        return ("The server wants what the page sends: in DevTools, Network, the WebSocket row, Headers, copy the "
+                'Cookie, Authorization or Origin header and add each as --header "Name: value"')
+    if status == 404:
+        return "Nothing at this path: copy the address exactly from DevTools"
+    return ('The server wants something the page sends: a subprotocol (--header "Sec-WebSocket-Protocol: ...") '
+            "or another header, both in DevTools under the WebSocket row's Headers")
+
+
+def _ws(url, send, headers, insecure, **_):
     headers = dict(headers)
     asked = [headers.pop(k) for k in list(headers) if k.lower() == "sec-websocket-protocol"]   # negotiated, not just sent
     protocols = [p.strip() for p in ",".join(asked).split(",") if p.strip()] or None
-    sock = guard.connect(u.hostname, u.port or (443 if secure else 80))
-    with connect(url, sock=sock, ssl=_tls(insecure) if secure else None, additional_headers=headers or None,
-                 subprotocols=protocols, max_size=None, proxy=None) as ws:
+    with _open_ws(url, headers, protocols, insecure) as ws:
         for text in send:
             ws.send(text)
             yield SENT, text.encode()
@@ -106,31 +157,19 @@ def _udp(url, **_):
                 yield BINARY, data
 
 
-def _screen(url, every, box, **_):
-    import mss
-    import mss.tools
-    with mss.mss() as grabber:
-        region = dict(zip(("left", "top", "width", "height"), box)) if box else grabber.monitors[0]
-        while True:
-            started = time.monotonic()
-            shot = grabber.grab(region)
-            yield IMAGE, mss.tools.to_png(shot.rgb, shot.size)
-            yield from _pause(started + every)
-
-
-SOURCES = {"ws": _ws, "wss": _ws, "http": _http, "https": _http, "tcp": _tcp, "udp": _udp, "screen": _screen}
+SOURCES = {"ws": _ws, "wss": _ws, "http": _http, "https": _http, "tcp": _tcp, "udp": _udp}
 
 
 def stream(source: str, seconds: float | None = None, say=say, counts: dict | None = None, **how):
     """Everything a source sends, as (kind, bytes), until `seconds` pass; None whenever it is idle.
 
     Comes back by itself when the source drops, waiting longer each time. `how` holds the
-    source's own options: send, headers, every, box, insecure.
+    source's own options: send, headers, every, insecure.
     """
     scheme = urlsplit(source if "://" in source else source + "://").scheme
     if scheme not in SOURCES:
         raise ValueError(f"cannot read {source!r}; expected one of {', '.join(sorted(SOURCES))}")
-    how = {"send": (), "headers": (), "every": 1.0, "box": None, "insecure": False, **how}
+    how = {"send": (), "headers": (), "every": 1.0, "insecure": False, **how}
     deadline = time.monotonic() + seconds if seconds else None
     wait = 1.0
     while True:
@@ -160,7 +199,7 @@ def record(source: str, out, seconds: float | None = None, keep_gb: float | None
     label = u.scheme + ("://" + u.netloc + u.path if u.netloc else "")       # no query string: it may hold a token
     started = last = time.monotonic()
     counts = {"reconnects": 0}
-    with Writer(out, label, keep_gb=keep_gb, **({"box": list(how["box"])} if how.get("box") else {})) as w:
+    with Writer(out, label, keep_gb=keep_gb) as w:
         def totals():
             took = max(time.monotonic() - started, 1e-9)
             return {"frames": w.frames, "bytes": w.bytes, "seconds": round(took, 1), **counts,

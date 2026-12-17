@@ -1,16 +1,19 @@
 """The toolkit's tests. The self-test is the main one: it walks every step against the simulator."""
 
+import base64
 import datetime as dt
 import gzip
-import io
+import json
+import ssl
 import threading
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from pids import alarms, guard, model, probe, record, screen, waterfall
+from pids import alarms, guard, match, messages, model, probe, record, waterfall
 from pids.layout import Layout
-from pids.recording import BINARY, IMAGE, TEXT, Recording, Writer, inspect
+from pids.recording import BINARY, TEXT, Recording, Writer, inspect
 from pids.selftest import selftest
 from pids.simulator import FORMATS
 
@@ -158,36 +161,132 @@ def test_a_websocket_subprotocol_is_negotiated(tmp_path):
     assert [f.data for f in Recording(tmp_path / "r").frames(TEXT)][:1] == [b"v12.stomp"]
 
 
+def _server(tls: str | None = None):
+    """A WebSocket server on 127.0.0.1 that greets each viewer: plain, or TLS as a plant device might speak it."""
+    from websockets.sync.server import serve
+    ctx = None
+    if tls:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(Path(__file__).with_name("keycert.pem"))
+        if tls == "old":                       # TLS 1.2 with only a cipher Python's defaults refuse: no forward secrecy, SHA-1
+            ctx.set_ciphers("AES128-SHA:@SECLEVEL=0")
+            ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+    server = serve(lambda conn: conn.send("hello"), "127.0.0.1", 0, ssl=ctx)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, server.socket.getsockname()[1]
+
+
+@pytest.mark.parametrize("given, speaks, route", [("wss", None, ("ws", False)), ("ws", "new", ("wss", False)),
+                                                   ("wss", "old", ("wss", True))])
+def test_a_websocket_is_reached_however_it_speaks(tmp_path, capsys, given, speaks, route):
+    server, port = _server(speaks)
+    url = f"{given}://127.0.0.1:{port}/"
+    record.record(url, tmp_path / "r", seconds=2, say=lambda s: None, insecure=True)
+    server.shutdown()
+    assert [f.data for f in Recording(tmp_path / "r").frames(TEXT)][:1] == [b"hello"]
+    assert record._ROUTES[url] == route and capsys.readouterr().out.startswith(f"connected as {route[0]}://")
+
+
+def test_a_websocket_that_cannot_be_reached_says_what_to_do(tmp_path):
+    server, port = _server("new")
+    with pytest.raises(ConnectionError, match="run again with --insecure"):
+        next(record._ws(f"wss://127.0.0.1:{port}/", (), (), insecure=False))
+    server.shutdown()
+    from websockets.sync.server import serve
+    with serve(lambda conn: None, "127.0.0.1", 0, process_request=lambda conn, req: conn.respond(403, "no")) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with pytest.raises(ConnectionError, match="HTTP 403.*Cookie"):
+            next(record._ws(f"ws://127.0.0.1:{server.socket.getsockname()[1]}/", (), (), insecure=False))
+        server.shutdown()
+
+
+def _typed(path, spell=lambda key: key, stamp=lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat(),
+           start_m=260.0, bin_m=4.08, bins=600, bump=(900, 300)):
+    """A stream of JSON messages by kind, the signal one saying where its bins lie; a bump at (second, bin)."""
+    rng, t0 = np.random.default_rng(0), 1.8e9
+    with Writer(path, "ws://x") as w:
+        for n in range(4 * 1200):
+            t = t0 + n / 4
+            for ch in (1, 2):
+                line = rng.normal(0.05, 0.005, bins)
+                if ch == 2 and bump[0] - 20 <= n / 4 <= bump[0]:
+                    line[bump[1] - 2:bump[1] + 3] += 1.0
+                shot = {"objectType": "fibreshot", "channel": ch, "time": stamp(t), "binSize": bin_m, "startingPos": start_m,
+                        "numAmplitudes": bins, "displayType": "stream", "amplitudes": line.round(5).tolist()}
+                w.write(TEXT, json.dumps({spell(k): v for k, v in shot.items()}).encode(), t + 0.2)
+            if n % 40 == 0:
+                w.write(TEXT, json.dumps({spell("objectType"): "status", "optics": {"laser": {"label": "Laser", "value": 1}}}).encode(), t)
+        event = {"objectType": "event", "eventType": "digging", "channel": 2, "position": start_m + bin_m * bump[1],
+                 "time": stamp(t0 + bump[0] - 5), "confidence": 0.25, "width": 12.5, "velocity": 0}
+        w.write(TEXT, json.dumps({spell(k): v for k, v in event.items()}).encode(), t0 + bump[0] - 4.8)
+        w.write(BINARY, b"\x00\x01 not text \xff", t0 + 1)
+    return Recording(path), event
+
+
+def test_dump_writes_every_message_whole(tmp_path):
+    rec, event = _typed(tmp_path / "r")
+    counts = messages.dump(rec, tmp_path / "d")
+    assert counts == {"fibreshot": 9600, "status": 120, "event": 1, "other": 1}
+    sent = [json.loads(f.data) for f in rec.frames(TEXT)]
+    for kind in ("fibreshot", "status", "event"):
+        with open(tmp_path / "d" / f"{kind}.jsonl") as f:
+            got = [json.loads(line) for line in f]
+        assert all(g.pop("_received") for g in got) and got == [m for m in sent if m["objectType"] == kind]
+    assert (tmp_path / "d" / "event.csv").read_text().splitlines()[0].startswith("_received,objectType,eventType,channel,position")
+    assert not (tmp_path / "d" / "fibreshot.csv").exists()               # signal is not a table
+    assert base64.b64decode(json.loads((tmp_path / "d" / "other.jsonl").read_text())["base64"]) == b"\x00\x01 not text \xff"
+    fields = (tmp_path / "d" / "fields.txt").read_text()
+    assert "amplitudes: list of float (long)" in fields and "optics.laser.value: number" in fields
+    assert "digging" not in fields and "0.25" not in fields              # structure only
+
+
+@pytest.mark.parametrize("spell, stamp, zone", [
+    (lambda k: k, lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat().replace("+00:00", "Z"), 0.0),
+    (str.lower, lambda t: dt.datetime.fromtimestamp(t + 19800, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f"), 5.5),
+    (lambda k: k.upper()[:3] + "_" + k[3:], lambda t: int(t * 1000), 0.0)])
+def test_a_stream_that_says_where_its_own_bins_lie(tmp_path, spell, stamp, zone):
+    """Whatever the keys' spelling and however the time is written, an alarm finds its signal and the stream's event."""
+    rec, event = _typed(tmp_path / "r", spell, stamp)
+    wf, events = match.read(rec, tmp_path / "m")
+    assert wf.channels == [1, 2] and wf.said(2) == (4.08, 260.0)
+    assert abs(wf.span(2)[0] - 1.8e9) < 1e-3                                # the frame's own time, its zone found
+    alarm = alarms.Alarm(id="A7", t=1.8e9 + 900, pos_m=260.0 + 4.08 * 300, channel=2)
+    far = alarms.Alarm(id="A8", t=1.8e9 + 900, pos_m=260.0 + 4.08 * 500, channel=2)
+    s = match.match(wf, [alarm, far], tmp_path / "m", events=events)
+    assert s["fit"] == {} and s["inside_recording"] == 2 and s["with_events"] == 1
+    rows = {r["alarm_id"]: r for r in __import__("csv").DictReader(open(tmp_path / "m" / "matches.csv"))}
+    assert abs(float(rows["A7"]["peak_offset_m"])) <= 2 * 4.08 and rows["A7"]["event_kinds"] == "digging x1"
+    assert rows["A8"]["events"] == "0" and float(rows["A7"]["peak_sigma"]) > 10 * float(rows["A8"]["peak_sigma"])
+    linked = list(__import__("csv").DictReader(open(tmp_path / "m" / "alarm_events.csv")))
+    assert [(r["alarm_id"], r["seconds_before_alarm"], r["metres_from_alarm"]) for r in linked] == [("A7", "5.0", "0")]
+
+
+def test_frames_in_fibre_distance_and_alarms_in_chainage(tmp_path):
+    """With --fit the alarms' own places set the scale, and the stream's events are still found by the frames'."""
+    rec, _ = _typed(tmp_path / "r")
+    wf, events = match.read(rec, tmp_path / "m")
+    wf.forget()
+    wf.calibrate(-4.08, 90_000.0, 2)                                        # as a fit would: chainage falling along the fibre
+    alarm = alarms.Alarm(id="A7", t=1.8e9 + 900, pos_m=90_000.0 - 4.08 * 300, channel=2)
+    s = match.match(wf, [alarm], tmp_path / "m", events=events)
+    assert s["with_signal"] == 1 and s["with_events"] == 1
+
+
+def test_json_signal_among_messages_with_more_fields(tmp_path):
+    """An alarm message has more fields than a waterfall line; the signal is still found in the largest message."""
+    with Writer(tmp_path / "r", "test") as w:
+        for n in range(200):
+            w.write(TEXT, json.dumps({"ch": 1 + n % 2, "amplitude": list(range(n, n + 500))}).encode(), 1e9 + n / 8)
+            if n % 5 == 0:
+                w.write(TEXT, json.dumps({f"field {k}": k for k in range(14)}).encode(), 1e9 + n / 8)
+    layout, _ = probe.probe(Recording(tmp_path / "r"))
+    assert layout.unwrap == ["json:amplitude"]
+
+
 def test_inspect_shows_what_a_recording_holds(tmp_path):
     rec, _ = _record(tmp_path / "r", (300,), other=b'{"type": "health"}')
     shown = "\n".join(inspect(rec, show=3))
     assert "632 bytes x120" in shown and "57 46 4c 31" in shown          # the size, and "WFL1" in hex
-
-
-def test_a_sideways_screen(tmp_path):
-    """Time running across and distance down, newest at the right."""
-    rng = np.random.default_rng(1)
-    shown = rng.random((400, 120)).astype(np.float32)                       # 400 lines of 120 pixels
-    scale = screen.scale_from_name("viridis")
-    from PIL import Image
-    with Writer(tmp_path / "s", "screen") as w:
-        for k, end in enumerate(range(200, 401, 8)):
-            picture = scale[(shown[end - 200:end].T * 255).astype(int)]     # distance down, time across
-            png = io.BytesIO()
-            Image.fromarray(picture.astype(np.uint8)).save(png, "PNG")
-            w.write(IMAGE, png.getvalue(), float(end))
-    back = screen.decode(Recording(tmp_path / "s"), tmp_path / "wf", box=(0, 0, 200, 120), cmap="viridis", sideways=True)
-    got, when = back.window(1, -np.inf, np.inf, sigma=False)
-    want = shown[400 - len(got):]
-    assert len(got) >= 390 and np.corrcoef(got.ravel(), want.ravel())[0, 1] > 0.99
-
-
-def test_screen_pictures_with_no_scale_given_save_one_to_measure(tmp_path):
-    with Writer(tmp_path / "s", "screen") as w:
-        w.write(IMAGE, b"\x89PNG fake", 0.0)
-    with pytest.raises(ValueError, match="Paint"):
-        screen.decode(Recording(tmp_path / "s"), tmp_path / "wf")
-    assert (tmp_path / "wf" / "first_picture.png").read_bytes() == b"\x89PNG fake"
 
 
 @pytest.mark.parametrize("slope", [5.0, -5.0])

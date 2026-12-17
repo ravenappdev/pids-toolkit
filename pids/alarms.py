@@ -168,14 +168,21 @@ def load(path, **how) -> tuple[list[Alarm], dict]:
         except ValueError:
             skipped += 1
     alarms.sort(key=lambda a: a.t)
+    body = rows[head + 1:]
+    filled = {str(name): sum(1 for r in body if i < len(r) and r[i] not in (None, "")) for i, name in enumerate(rows[head])
+              if name not in (None, "")}
     return alarms, {"header_row": head + 1, "columns": reader.columns, "rows": len(alarms), "skipped": skipped,
-                    "position_unit": reader.unit}
+                    "position_unit": reader.unit, "all_columns": filled, "body_rows": len(body)}
 
 
 def summary(alarms: list[Alarm], info: dict) -> list[str]:
     """A plain-text profile: what was read, and how the alarms fall by verdict, type, hour and place."""
     out = [f"{info['rows']} alarms read, {info['skipped']} rows skipped; header on row {info['header_row']}; "
            f"positions in {info['position_unit']}", "Columns: " + ", ".join(f"{k} = {v!r}" for k, v in info["columns"].items())]
+    taken = {theirs: ours for ours, theirs in info["columns"].items()}
+    out += ["", f"Every column of the file ({len(info.get('all_columns', {}))}), how full it is, and what it was taken as:"]
+    out += [f"  {100 * n / max(info['body_rows'], 1):5.1f}%  {name}" + (f"   -> {taken[name]}" if name in taken else "")
+            for name, n in info.get("all_columns", {}).items()]
     if not alarms:
         return out
     stamp = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")

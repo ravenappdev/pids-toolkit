@@ -2,7 +2,7 @@
 
 Each chunk keeps its own noise floor and spread per distance bin, so a window is read as
 "how many times the usual noise" (sigma). That one unit holds along a fibre whose far end
-is noisier, across number formats, and for a waterfall recovered from screen pictures.
+is noisier, and across number formats.
 
 Each channel has its own scale: the chainage of bin 0 and the metres per bin, negative for
 a fibre laid against the chainage (the two fibres of a station usually run opposite ways).
@@ -49,6 +49,17 @@ class Waterfall:
         """Metres per bin (None until known) and the chainage of bin 0, in metres."""
         info = self.info(channel)
         return info.get("bin_m"), info.get("start_m", 0.0)
+
+    def said(self, channel: int) -> tuple[float, float] | None:
+        """Metres per bin and the first bin's distance as the frames themselves gave them, if they did."""
+        said = self.info(channel).get("said")
+        return tuple(said) if said else None
+
+    def forget(self) -> None:
+        """Drop every channel's scale, so that `match` fits it from the alarms instead."""
+        for ch in self.channels:
+            self.info(ch).pop("bin_m", None)
+            self.info(ch).pop("start_m", None)
 
     def calibrate(self, bin_m: float, start_m: float, channel: int | None = None) -> None:
         """Remember where the bins lie along the fibre: one channel's, or every channel's."""
@@ -114,6 +125,8 @@ class Store:
             self._stats[channel] = noise_floor(values)
         floor, noise = self._stats[channel]
         info = self.meta["channels"].setdefault(str(channel), {"bins": values.shape[1], "chunks": []})
+        if held[0].bin_m and "said" not in info:               # the frames' own word on where their bins lie
+            info.update(bin_m=held[0].bin_m, start_m=held[0].start_m or 0.0, said=[held[0].bin_m, held[0].start_m or 0.0])
         name = f"ch{channel}-{len(info['chunks']) + 1:05d}.npz"
         np.savez(self.path / name, values=values, t=t, rx=np.array([l.rx for l in held]), floor=floor, noise=noise)
         info["chunks"].append({"file": name, "t0": float(t[0]), "t1": float(t[-1]), "lines": len(held)})

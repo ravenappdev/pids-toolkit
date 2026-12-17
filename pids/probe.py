@@ -16,7 +16,7 @@ from collections import Counter
 
 import numpy as np
 
-from .layout import Layout, dig, reframe
+from .layout import Layout, dig, reframe, seconds
 from .recording import BINARY, TEXT, Recording
 
 DAY = 86400.0
@@ -81,13 +81,13 @@ def _peel(items: list) -> tuple[list[str], list, list | None, list[int]]:
         parsed = []
         for n, item in zip(index, items):
             try:
-                parsed.append((n, json.loads(item)))
+                parsed.append((n, json.loads(item), len(item)))
             except (ValueError, TypeError):
                 pass
         if len(parsed) < len(items) // 2:
             break                                                          # not JSON: plain bytes
-        path, kind = _signal_path(max(parsed, key=lambda p: len(p[1]) if isinstance(p[1], (dict, list)) else 0)[1])
-        parsed = [(n, d) for n, d in parsed if _has(d, path)]
+        path, kind = _signal_path(max(parsed, key=lambda p: p[2])[1])     # the largest message carries the signal
+        parsed = [(n, d) for n, d, _ in parsed if _has(d, path)]
         index, docs = [n for n, _ in parsed], [d for _, d in parsed]
         items = [dig(d, path) for d in docs]
         steps.append("json:" + path)
@@ -312,27 +312,77 @@ def _header_fields(head: np.ndarray, rx: np.ndarray, taken: list) -> list:
     return [f for f in found if f["role"] != "channel"] + channels[:1]
 
 
+# What a JSON frame calls the fields we need, spelt with letters and digits only.
+_NAMES = {"time": ("time", "timestamp", "ts", "datetime"), "channel": ("channel", "ch", "channelid", "fibre", "fiber"),
+          "bin_m": ("binsize", "binm", "binspacing", "spacing", "dx"),
+          "start_m": ("startingpos", "startingposition", "startpos", "startposition", "startm")}
+
+
+def _clock(v: np.ndarray, rx: np.ndarray, zoneless: bool) -> dict | None:
+    """How a field's values become unix seconds, if they are the frame's time: a scale, and for text with no
+    zone the whole half-hours it sits from this desktop's clock (the sender's time zone)."""
+    if (np.diff(v) >= 0).mean() <= 0.95:
+        return None
+    for scale in (1.0, 1e-3, 1e-6, 1e-9):
+        off = float(np.median(v * scale - rx))
+        zone = round(off / 1800) * 1800.0 if zoneless and abs(off) < 14.5 * 3600 else 0.0
+        if np.abs(v * scale - zone - rx).max() < 2 * DAY and (zoneless or abs(off) < 2 * DAY):
+            return {"scale": scale, **({"add": -zone} if zone else {})}
+    return None
+
+
+def _zoneless(value) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        float(value)
+        return False
+    except ValueError:
+        return not re.search(r"(Z|[+-]\d{2}:?\d{2}|UTC|GMT)\s*$", value.strip(), re.I)
+
+
 def _json_fields(docs: list, rx: np.ndarray, signal: str) -> list:
     fields, seen = [], set()
-    for path, first in _leaves(docs[0]):
-        if path == signal or isinstance(first, (bool, str, list)) or first is None:
-            continue
+
+    def column(path, read=float):
         try:
-            v = np.array([float(dig(d, path)) for d in docs])
-        except (KeyError, TypeError, ValueError):
+            return np.array([read(dig(d, path)) for d in docs])
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+
+    def take(role: str, path: str, **more) -> None:
+        if role not in seen:
+            seen.add(role)
+            fields.append({"path": path, "role": role, **more})
+
+    found = [(path, first) for path, first in _leaves(docs[0])
+             if path != signal and not isinstance(first, (bool, list)) and first is not None]
+    for path, first in found:                                 # by name: what the key is called
+        name = re.sub(r"[^a-z0-9]", "", path.rsplit(".", 1)[-1].lower())
+        role = next((r for r, names in _NAMES.items() if name in names), None)
+        v = column(path, seconds if role == "time" else float) if role else None
+        if v is None:
+            continue
+        if role == "time":
+            clock = _clock(v, rx, _zoneless(first))
+            if clock:
+                take("time", path, **clock)
+        elif role == "channel" and (v == v.astype(int)).all():
+            take("channel", path)
+        elif role in ("bin_m", "start_m") and len(np.unique(v)) <= 64 and (role == "start_m" or (v != 0).all()):
+            take(role, path)
+    for path, first in found:                                 # by behaviour, for what no name gave away
+        v = None if isinstance(first, str) or any(f["path"] == path for f in fields) else column(path)
+        if v is None:
             continue
         step = np.diff(v)
-        role = None
-        for scale in (1.0, 1e-3, 1e-6, 1e-9):
-            if (step >= 0).mean() > 0.95 and np.abs(v * scale - rx).max() < 2 * DAY:
-                role = {"role": "time", "scale": scale}
-        if role is None and (step >= 0).all() and (step <= 1).all() and step.max() == 1:
-            role = {"role": "counter"}
-        if role is None and 2 <= len(np.unique(v)) <= 64 and not (step >= 0).all() and (v == v.astype(int)).all():
-            role = {"role": "channel"}
-        if role and role["role"] not in seen:
-            seen.add(role["role"])
-            fields.append({"path": path, **role})
+        clock = _clock(v, rx, False)
+        if clock:
+            take("time", path, **clock)
+        elif (step >= 0).all() and (step <= 1).all() and step.max() == 1:
+            take("counter", path)
+        elif 2 <= len(np.unique(v)) <= 64 and not (step >= 0).all() and (v == v.astype(int)).all():
+            take("channel", path)
     return fields
 
 

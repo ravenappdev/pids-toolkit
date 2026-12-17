@@ -1,9 +1,9 @@
 # pids-toolkit
 
 An offline toolkit for a pipeline intrusion detection (PIDS) proof of concept. On one
-Windows desktop with no internet it records a controller's signal read-only, works out the
-signal's format, turns it into a waterfall, lines it up with the alarm list, and trains and
-times a model that says whether an alarm is a genuine intrusion or a nuisance.
+Windows desktop with no internet it does three things: reads the alarm list the PIDS
+exports, records the signal the waterfall screen receives and writes it out as JSON, and
+gives every alarm the signal and the controller's own events around it.
 
 It is one folder. Unzip it and run `pids.cmd <command>`; nothing is installed. Plant IT's
 view of it is in [INSTALL.md](INSTALL.md).
@@ -15,33 +15,41 @@ view of it is in [INSTALL.md](INSTALL.md).
 - Read-only towards the plant network, and plant (private) addresses only: `pids/guard.py`.
 - Every shipped part is pinned by SHA-256 in `SOFTWARE_REGISTER.csv`.
 
-## The road, in order
+## The four commands
 
-Each command writes into `--out` (default `out/<command>`) and has `--help`.
+Each writes into `--out` (default `out/<command>`) and has `--help`.
 
-| Step | Command | What you get |
-|---|---|---|
-| 1 | `pids doctor` | This desktop: processor, memory, disk, Excel, PostgreSQL, whether DevTools is allowed. |
-| 2 | `pids selftest` | Proof the install works: every step below, on made-up data, on this computer alone. |
-| 3 | `pids alarms EXPORT.csv` | The alarm list read and profiled, whatever its columns are called. |
-| 4 | `pids har PAGE.har` | Where the waterfall page gets its data, from a browser DevTools export. Its WebSocket frames become a recording, its subscribe messages `sent.json`. |
-| 5 | `pids record ws://HOST/PATH --send out/har/stream-1/sent.json` | The stream, byte for byte, until Ctrl-C. Also `http://` (a page that polls), `tcp://HOST:PORT`, `udp://:PORT`, and `screen` when the stream cannot be reached. `--keep-gb` holds the newest part within a disk budget. |
-| 6 | `pids probe out/recording` | `layout.json` (the frame format, to correct by hand if the pictures look wrong), pictures of the guess, and `format_description.txt`: the format's sizes, types and field names, no value from the data, to ask permission to take off site. If the probe cannot tell, `pids inspect out/recording` shows the frames raw. |
-| 7 | `pids decode out/recording --layout out/probe/layout.json` | The waterfall. For screen pictures: `--box` and `--colorbar` (or `--cmap`) instead of a layout; run it without them first and it saves a picture to measure them on. |
-| 8 | `pids match out/waterfall EXPORT.csv` | A clip of signal per alarm, each fibre's distance scale fitted from its own alarms (either direction along the chainage), how long before each alarm its signal began, and pictures with the alarms ringed. If nothing matches it says why: the times, or the channel numbers. |
-| 9 | `pids train out/match` | The first model and its report: tested on alarms it never saw, at the line where no genuine alarm is missed. |
-| 10 | `pids live ws://HOST/PATH --layout ... --model ...` | A verdict as each alarm arrives, with the activity, a likelihood and a reason, in `verdicts.csv`. |
+| Command | What you get |
+|---|---|
+| `pids record ws://HOST:PORT/PATH` | The stream, byte for byte, in `out/recording`, until Ctrl-C. Give the address as the waterfall page uses it (DevTools, Network, the WebSocket row). `ws://` or `wss://` either way: if the address speaks the other, or only older TLS, it connects as it can and says so. `--send` for what the page sends to start the stream, `--header` for a login, `--keep-gb` to hold the newest part within a disk budget. |
+| `pids dump out/recording` | The recording as JSON in `out/dump`: one file per kind of message (`<kind>.jsonl`, one message a line, whole), a table (`<kind>.csv`) for kinds that are fields only, such as events and status, and `fields.txt`: every key of every kind and what it holds, with no value from the data. `--minutes 0 10` for a part. |
+| `pids alarms EXPORT.csv` | The alarm list read (CSV or Excel), whatever its columns are called: which column it took for the time, place, channel and verdict, every column and how full it is, and counts by verdict, type and place. |
+| `pids match out/recording EXPORT.csv` | In `out/match`: `matches.csv`, one row per alarm with its clip of signal (`clips/`), how long before the alarm the signal began, and the controller's own events near it; `alarm_events.csv`, every such event beside its alarm's ID; and a picture per channel with the alarms ringed. |
 
-`pids picture` draws any window of a waterfall. `pids simulate` runs a stand-in controller,
-for working away from the plant.
+A `.rec` file is one segment of a recording: every command takes the folder, never the file.
 
-When the alarm export is read wrongly (`pids alarms` prints what it took each column to be),
-`--columns '{"verdict": "Status"}'` corrects it on `alarms`, `match` and `live` alike. It
-reads chainage as `12+345`, digit grouping, 12-hour times and verdicts such as
-"Non-Genuine" (a nuisance).
+`match` works the stream's format out by itself. When the signal messages say where their
+own bins lie (metres per bin, the distance of the first), that is used; when they do not,
+each channel's scale is fitted from its alarms, in either direction along the chainage.
+If the alarm list gives pipeline chainage and the frames give distance along the fibre,
+`--fit` sets the scale from the alarms instead. `--clock-offset` when the two clocks differ.
 
-To see the stream with nothing installed: open the waterfall page in Edge, press F12,
-choose Network, tick Preserve log, reload, wait a minute, then export a HAR. That is step 4.
+When the alarm list is read wrongly, `--columns '{"position": "Position"}'` corrects it on
+`alarms` and `match` alike. It reads chainage as `12+345`, digit grouping, 12-hour times and
+verdicts such as "Non-Genuine" (a nuisance).
+
+`pids doctor` reports the desktop and checks the bundle; `pids selftest` proves the install.
+
+## For a closer look, and for what comes next
+
+| Command | Use |
+|---|---|
+| `pids inspect out/recording` | The frames raw: how many of each size, the first few in hex or text. |
+| `pids har PAGE.har` | Where a page gets its data, from a browser DevTools export; its WebSocket frames become a recording and its subscribe messages `sent.json` for `record --send`. DevTools often keeps only part of long messages, so record the stream itself for the data. |
+| `pids probe`, `decode`, `picture` | The format worked out (`layout.json`, to correct by hand), the signal decoded, and any window of it drawn. `match` runs the first two itself. |
+| `pids train out/match`, `pids live` | A first genuine-versus-nuisance model, tested on alarms it never saw, and verdicts as alarms arrive. |
+| `pids record http://`, `tcp://`, `udp://` | For a page that polls, a byte stream, datagrams. |
+| `pids simulate` | A stand-in controller, for working away from the plant. `--format typed` speaks JSON messages by kind. |
 
 ## How a verdict is reached
 
@@ -61,21 +69,22 @@ acknowledged: the verdict is written beside the alarm.
 ## What has been tested, and what has not
 
 Tested, by `pids selftest` and `tests/`, on Linux and on an offline Windows machine:
-recording over WebSocket (with a subprotocol too), HTTP, TCP and UDP; the probe on five
-frame formats it was not written around (integers and floats, either byte order,
+recording over WebSocket (with a subprotocol, the scheme given wrongly, and TLS only older
+than Python's defaults), HTTP, TCP and UDP; a stream of JSON messages by kind, its keys
+spelt three ways and its time written three ways, dumped whole and matched with nothing
+given; the probe on five more frame formats (integers and floats, either byte order,
 compressed, JSON, base64), with other messages mixed in, and two fibres of different
 lengths; exact decoding; the alarm reader on several export shapes; a station's two fibres
 running opposite ways from a chainage far from zero, each fitted to within 1%; matching,
-training and live verdicts in tens of milliseconds; the screen fallback, upright or sideways.
+training and live verdicts in tens of milliseconds.
 
 Not tested, because only the plant has them:
 
-- **The real stream.** Every format here is ours. The probe is built for formats it has not
-  seen, and the real one is still the main unknown. Not handled without a code change:
-  frames that hold several lines each, or two quantities interleaved bin by bin; a byte
-  stream (TCP) whose frames differ in size.
-- **A real DevTools export.** `har` is tested against a file built to Chrome's documented
-  shape, not one saved from Edge.
+- **The real stream.** The stand-in follows the shape of a real one as noted on site (key
+  names and structure, no values), but every byte here is ours. Not handled without a code
+  change: signal messages that hold several lines each, or more than one kind of signal on
+  a channel (set `only` in `layout.json` to keep one); a byte stream (TCP) whose frames
+  differ in size.
 - **Detection quality.** The simulator's signal is a few lines of arithmetic. A model that
   separates it shows the plumbing works; it says nothing about real digging and real trains.
 - **Windows 11 itself.** The offline test machine is Windows Server 2025, the same build.
@@ -91,9 +100,9 @@ python build.py             # dist/pids-<version>.zip, with its SHA-256
 
 | Path | What it holds |
 |---|---|
-| `pids/recording.py`, `record.py`, `har.py` | capture: the recording format, the five sources, the DevTools export |
+| `pids/recording.py`, `record.py`, `har.py`, `messages.py` | capture: the recording format, the sources, the DevTools export, JSON messages by kind |
 | `pids/probe.py`, `layout.py` | the frame format: guessing it, and applying it |
-| `pids/waterfall.py`, `screen.py` | the decoded signal, and recovering it from screen pictures |
+| `pids/waterfall.py` | the decoded signal |
 | `pids/alarms.py`, `match.py` | the alarm list, and lining it up with the signal |
 | `pids/features.py`, `model.py`, `live.py` | the verdict: features, training, and judging alarms as they arrive |
 | `pids/simulator.py`, `selftest.py` | the stand-in controller and the end-to-end check |

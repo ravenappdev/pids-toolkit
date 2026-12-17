@@ -10,8 +10,8 @@ leaves this computer.
 from __future__ import annotations
 
 import base64
-import io
 import json
+import shutil
 import socket
 import time
 import traceback
@@ -20,10 +20,10 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import alarms, guard, har, live, match, model, probe, record, say, screen, waterfall
+from . import alarms, guard, har, live, match, messages, model, probe, record, say, waterfall
 from .doctor import doctor
 from .layout import Layout
-from .recording import BINARY, IMAGE, SENT, TEXT, Recording, Writer
+from .recording import BINARY, SENT, TEXT, Recording, Writer
 from .simulator import FORMATS, WFL1, Controller, Scenario
 
 SUBSCRIBE = [json.dumps({"action": "subscribe", "stream": "waterfall", "channels": [1, 2]}),
@@ -89,7 +89,9 @@ def _match(c):
     for ch, fit in c.match["fit"].items():
         truth = sc.chainage(int(ch), sc.bin_m) - sc.chainage(int(ch), 0.0)      # metres per bin, with its sign
         assert isinstance(fit, dict) and abs(fit["bin_m"] / truth - 1) < 0.01, (ch, fit)
-        assert abs(fit["start_m"] - sc.chainage(int(ch), 0.0)) < 3 * sc.bin_m, (ch, fit)
+        for b in (0, BINS):                                   # nowhere on the fibre is a clip pulled off its alarm
+            off = fit["start_m"] + b * fit["bin_m"] - sc.chainage(int(ch), b * sc.bin_m)
+            assert abs(off) < match.HALF_M / 4, (ch, fit, b, off)
         fits.append(f"channel {ch} {fit['bin_m']:+.3f} m a bin from km {fit['start_m'] / 1000:.3f}")
     assert c.match["inside_recording"] >= 20, c.match
     return (f"{c.match['inside_recording']} alarms matched; {', '.join(fits)} (truth ±{sc.bin_m} from km "
@@ -106,16 +108,17 @@ def _train(c):
 def _live(c):
     verdicts = live.live(c.ws, c.layout, c.model, c.out / "live", seconds=12, send=SUBSCRIBE, say=lambda s: None)
     slowest = max(v["ms_to_verdict"] for v in verdicts)
-    read = [v for v in verdicts if "; kept" not in v["reason"] or v["verdict"] != "unsure" or v["activity"]]
+    read = ["; kept" not in v["reason"] or v["verdict"] != "unsure" or bool(v["activity"]) for v in verdicts]
     assert verdicts and slowest < 1000, (len(verdicts), slowest)
-    assert len(read) >= 0.8 * len(verdicts), [v["reason"] for v in verdicts]   # each one judged from its own signal
-    return f"{len(verdicts)} alarms judged as they arrived, {len(read)} from their signal, slowest {slowest:.0f} ms"
+    late = read[len(read) // 2:]                # the first arrive before enough signal is held, and are rightly kept
+    assert sum(late) >= 0.9 * len(late), [v["reason"] for v in verdicts]        # then each is judged from its own signal
+    return f"{len(verdicts)} alarms judged as they arrived, {sum(read)} from their signal, slowest {slowest:.0f} ms"
 
 
 def _formats(c):
     """Formats the probe was not written around, made here without the network."""
     found = []
-    for fmt in ("f32be", "i16zlib", "json", "jsonb64"):
+    for fmt in ("f32be", "i16zlib", "json", "jsonb64", "typed"):
         sc = Scenario(seed=3, bins=1500, hours=0.05)
         with Writer(c.out / "formats" / fmt, "ws://simulated") as w:
             for n in range(1, 151):
@@ -174,28 +177,29 @@ def _har(c):
     return f"the page's data traced to {rows[0]['address']}; {len(back)} frames and the subscribe messages recovered"
 
 
-def _screen(c):
-    """Draw the decoded signal as a scrolling display would, then read the numbers back off the pictures."""
-    from PIL import Image
-    first = c.wf.span(1)[0]
-    z, t = c.wf.window(1, first, first + 150)
-    shown = np.clip(z.reshape(len(z), 500, -1).max(axis=2) / 20.0, 0, 1)          # 8 bins a pixel, 0 to 20 sigma
-    scale = screen.scale_from_name("viridis")
-    height, bar = 200, np.tile(scale[np.linspace(0, 255, 500).astype(int)], (12, 1, 1))
-    with Writer(c.out / "screen", "screen") as w:
-        for end in range(height, len(shown) + 1, 8):
-            rows = shown[end - height:end][::-1]                                   # newest line on top
-            image = np.vstack([scale[(rows * 255).astype(int)], bar]).astype(np.uint8)
-            png = io.BytesIO()
-            Image.fromarray(image).save(png, "PNG")
-            w.write(IMAGE, png.getvalue(), t[end - 1])
-    back = screen.decode(Recording(c.out / "screen"), c.out / "screen_waterfall", box=(0, 0, 500, height),
-                         colorbar=(0, height, 500, 12))
-    got, when = back.window(1, -np.inf, np.inf, sigma=False)
-    want = shown[np.searchsorted(t, when[0] - 1e-6):][:len(got)]
-    agree = float(np.corrcoef(got[:len(want)].ravel(), want.ravel())[0, 1])
-    assert len(got) >= len(shown) - 8 and agree > 0.98, (len(got), len(shown), agree)
-    return f"{len(got)} lines read back from {len(list(Recording(c.out / 'screen').frames()))} pictures, agreement {agree:.3f}"
+def _messages(c):
+    """A controller that speaks JSON messages by kind, as real ones do: dump them whole, then match with nothing given."""
+    sc = Scenario(seed=5, bins=1500, every=5.0, hours=0.3)
+    ctl = Controller(sc, "typed", SPEED).start(host="127.0.0.1", port=0)
+    try:
+        record.record(f"ws://127.0.0.1:{ctl.port}/ws", c.out / "typed", seconds=10, send=SUBSCRIBE, say=lambda s: None)
+        (c.out / "typed_alarms.csv").write_text(sc.alarms_csv(ctl.now()), encoding="utf-8")
+    finally:
+        ctl.stop()
+    rec = Recording(c.out / "typed")
+    counts = messages.dump(rec, c.out / "typed_dump")
+    assert counts.get("fibreshot", 0) > 100 and counts.get("event", 0) > 5 and counts.get("status", 0) > 0, counts
+    with open(c.out / "typed_dump" / "fibreshot.jsonl", encoding="utf-8") as f:
+        first = json.loads(f.readline())
+    assert len(first["amplitudes"]) == first["numAmplitudes"] == sc.bins, first["numAmplitudes"]
+    wf, events = match.read(rec, c.out / "typed_match")
+    assert all(wf.said(ch) == (sc.bin_m, 0.0) for ch in wf.channels), [wf.said(ch) for ch in wf.channels]
+    listed, _ = alarms.load(c.out / "typed_alarms.csv")
+    s = match.match(wf, listed, c.out / "typed_match", clock_offset=sc.clock_offset, events=events)
+    assert not s["fit"] and s["inside_recording"] >= 10 and s["with_events"] >= 0.9 * s["inside_recording"], s
+    assert s["with_signal"] >= 0.8 * s["inside_recording"], s
+    return (f"{sum(counts.values())} messages of {len(counts)} kinds written whole; {s['inside_recording']} alarms matched "
+            f"at the frames' own {sc.bin_m} m a bin, {s['with_events']} with the controller's events beside them")
 
 
 def _guard(c):
@@ -218,12 +222,16 @@ STEPS = (("record a WebSocket stream", _record), ("work out its format", _probe)
          ("read the alarm export", _alarms), ("fit distances and match alarms", _match),
          ("train a first model", _train), ("judge alarms live", _live), ("other frame formats", _formats),
          ("a plain byte stream (TCP)", _tcp), ("datagrams (UDP)", _udp), ("a page that polls (HTTP)", _http),
-         ("a browser DevTools export", _har), ("pictures of the screen", _screen),
+         ("a browser DevTools export", _har), ("JSON messages by kind", _messages),
          ("plant addresses only", _guard), ("this machine", _doctor))
 
 
 def selftest(out, quick: bool = False, say=say) -> bool:
     out = Path(out)
+    if out.exists() and any(out.iterdir()):                   # a recording carries on where it stopped: start clean
+        if not (out / "selftest_report.txt").exists():
+            raise ValueError(f"{out} holds something other than an earlier self-test; give another folder with --out")
+        shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
     ctl = Controller(Scenario(seed=11, bins=BINS, every=8.0, hours=1.0, station_m=STATION_M), "wfl1", SPEED).start(
         host="127.0.0.1", port=0, tcp_port=0)

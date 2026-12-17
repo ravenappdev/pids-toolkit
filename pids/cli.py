@@ -1,18 +1,19 @@
-"""pids: the command line. One command per step of the road, each with --help.
+"""pids: the command line. Four commands do the work; each has --help.
 
-    doctor     what this desktop is
-    alarms     read and profile an alarm list
-    har        trace the waterfall page's data in a DevTools export
-    record     record a source exactly as it arrives
-    inspect    show a recording's frames raw, when the probe cannot tell what they are
-    probe      work out a recording's frame format
-    decode     turn a recording into a waterfall
-    picture    draw part of a waterfall
-    match      line the alarms up with the signal
-    train      train and test the first model
-    live       judge alarms as they arrive
-    simulate   run a stand-in controller (testing, away from the plant)
+    record     record the stream exactly as it arrives, until Ctrl-C
+    dump       write a recording out as JSON, every message whole, one file per kind
+    alarms     read an alarm list (CSV or Excel) and say what each column was taken to be
+    match      give every alarm its signal and the stream's own events around it
+
+    doctor     what this desktop is, and whether the bundle is intact
     selftest   prove the install end to end on made-up data
+
+And for when something needs a closer look, or for what comes next:
+
+    inspect    a recording's frames raw            har       trace a page's data in a DevTools export
+    probe      work out a recording's format       decode    turn a recording into a waterfall
+    picture    draw part of a waterfall            train     train and test a first model
+    live       judge alarms as they arrive         simulate  a stand-in controller, away from the plant
 """
 
 from __future__ import annotations
@@ -25,22 +26,14 @@ from pathlib import Path
 from . import __version__, guard
 
 
-def _box(text: str) -> tuple[int, ...]:
-    box = tuple(int(v) for v in text.split(","))
-    if len(box) != 4:
-        raise argparse.ArgumentTypeError("expected left,top,width,height")
-    return box
-
-
 def _source(p) -> None:
-    p.add_argument("source", help="ws://, wss://, http://, https://, tcp://host:port, udp://:port, or 'screen'")
+    p.add_argument("source", help="ws://host:port/path (or wss://), http://, https://, tcp://host:port, udp://:port")
     p.add_argument("--seconds", type=float, help="stop after this long (default: run until Ctrl-C)")
     p.add_argument("--send", action="append", default=[], metavar="FILE|TEXT",
                    help="a message to send once connected, or the sent.json that 'har' wrote; repeatable")
     p.add_argument("--header", action="append", default=[], metavar="NAME:VALUE", help="an extra request header")
-    p.add_argument("--every", type=float, default=1.0, help="seconds between fetches (http) or pictures (screen)")
-    p.add_argument("--box", type=_box, metavar="L,T,W,H", help="the part of the screen to capture")
-    p.add_argument("--insecure", action="store_true", help="accept a certificate no authority signed")
+    p.add_argument("--every", type=float, default=1.0, help="seconds between fetches (http)")
+    p.add_argument("--insecure", action="store_true", help="accept a certificate no authority signed (wss, https)")
 
 
 def _json(text: str):
@@ -58,7 +51,7 @@ def _how(a) -> dict:
     for item in a.send:
         send += json.loads(Path(item).read_text()) if Path(item).is_file() else [item]
     return {"send": send, "headers": [tuple(s.strip() for s in h.split(":", 1)) for h in a.header],
-            "every": a.every, "box": a.box, "insecure": a.insecure}
+            "every": a.every, "insecure": a.insecure}
 
 
 def _doctor(a):
@@ -106,6 +99,14 @@ def _inspect(a):
     print("\n".join(inspect(Recording(a.recording), a.frames)))
 
 
+def _dump(a):
+    from .messages import dump
+    from .recording import Recording
+    counts = dump(Recording(a.recording), a.out, a.minutes)
+    print("\n".join(f"{n:8d}  {kind}.jsonl" for kind, n in sorted(counts.items(), key=lambda kv: -kv[1])))
+    print(f"Written to {a.out}; every key of every kind is listed in {Path(a.out) / 'fields.txt'}")
+
+
 def _probe(a):
     from . import probe, waterfall
     from .recording import Recording
@@ -132,19 +133,12 @@ def _first(rec, limit):
 
 
 def _decode(a):
-    from . import screen, waterfall
+    from . import waterfall
     from .layout import Layout
-    from .recording import IMAGE, Recording
-    rec = Recording(a.recording)
-    if next(rec.frames(IMAGE), None):
-        wf = screen.decode(rec, a.out, box=a.box, colorbar=a.colorbar, cmap=a.cmap, channel=a.channel or 1,
-                           sideways=a.sideways)
-    else:
-        if not a.layout:
-            raise ValueError("give the layout that 'probe' wrote: --layout layout.json")
-        layout = Layout.load(a.layout)
-        layout.channel = a.channel or layout.channel
-        wf = waterfall.decode(rec, layout, a.out)
+    from .recording import Recording
+    layout = Layout.load(a.layout)
+    layout.channel = a.channel or layout.channel
+    wf = waterfall.decode(Recording(a.recording), layout, a.out)
     if a.bin_m:
         wf.calibrate(a.bin_m, a.start_m)
     for ch in wf.channels:
@@ -165,19 +159,32 @@ def _picture(a):
 
 def _match(a):
     from . import alarms
-    from .match import match
+    from .layout import Layout
+    from .match import match, read
+    from .recording import Recording
     from .waterfall import Waterfall, picture
-    wf = Waterfall(a.waterfall)
+    found, _ = alarms.load(a.alarms, **_alarm_how(a))
+    out, events = Path(a.out), []
+    if (Path(a.source) / "recording.json").exists():          # a recording: work out its format and decode it here
+        wf, events = read(Recording(a.source), out, Layout.load(a.layout) if a.layout else None)
+        for ch in wf.channels:
+            said = wf.said(ch)
+            print(f"channel {ch}: {(wf.span(ch)[1] - wf.span(ch)[0]) / 60:.1f} minutes, {wf.info(ch)['bins']} bins"
+                  + (f", {said[0]:g} m a bin from {said[1]:g} m as the frames say" if said else ", no scale in the frames"))
+    else:
+        wf = Waterfall(a.source)
+    if a.fit:
+        wf.forget()
     if a.bin_m:
         wf.calibrate(a.bin_m, a.start_m)
-    found, _ = alarms.load(a.alarms, **_alarm_how(a))
-    s = match(wf, found, a.out, a.before, a.after, a.half_m, a.clock_offset)
+    s = match(wf, found, a.out, a.before, a.after, a.half_m, a.clock_offset, events)
     for ch in wf.channels:
         picture(wf, Path(a.out) / f"alarms_channel{ch}.png", ch,
                 marks=[(x.t - a.clock_offset, x.pos_m, x.verdict[:1].upper() or "?") for x in found if x.channel == ch])
     print(json.dumps(s, indent=1))
     if s.get("lead_s_shortest", 1) < 0:
         print("Some alarms come BEFORE their signal: the two clocks differ. Try --clock-offset.")
+    print(f"One row per alarm in {out / 'matches.csv'}" + (f"; its events in {out / 'alarm_events.csv'}" if s["with_events"] else ""))
 
 
 def _train(a):
@@ -248,18 +255,18 @@ def main(argv=None) -> int:
     p.add_argument("recording")
     p.add_argument("--frames", type=int, default=12, help="how many frames to show (default 12)")
 
+    p = command("dump", _dump, "Write a recording as JSON: every message whole, one file per kind, one message a line.",
+                "out/dump")
+    p.add_argument("recording")
+    p.add_argument("--minutes", type=float, nargs=2, metavar=("FROM", "TO"), help="only this part, minutes from the start")
+
     p = command("probe", _probe, "Work out a recording's frame format; writes layout.json and a description.", "out/probe")
     p.add_argument("recording")
 
-    p = command("decode", _decode, "Turn a recording into a waterfall, using a layout or (for screen pictures) a colour scale.",
-                "out/waterfall")
+    p = command("decode", _decode, "Turn a recording into a waterfall, using a layout.", "out/waterfall")
     p.add_argument("recording")
-    p.add_argument("--layout", help="the layout.json that 'probe' wrote")
-    p.add_argument("--box", type=_box, metavar="L,T,W,H", help="screen pictures: where the waterfall is")
-    p.add_argument("--colorbar", type=_box, metavar="L,T,W,H", help="screen pictures: where the colour bar is")
-    p.add_argument("--cmap", help="screen pictures: the colour scale's name, if there is no bar")
+    p.add_argument("--layout", required=True, help="the layout.json that 'probe' wrote")
     p.add_argument("--channel", type=int, help="the channel, when the frames do not say (default 1)")
-    p.add_argument("--sideways", action="store_true", help="screen pictures: time runs across, distance down")
     scale_options(p)
 
     p = command("picture", _picture, "Draw part of a waterfall.", "out/waterfall.png")
@@ -268,9 +275,12 @@ def main(argv=None) -> int:
     p.add_argument("--minutes", type=float, nargs=2, metavar=("FROM", "TO"), help="minutes from the start")
     p.add_argument("--km", type=float, nargs=2, metavar=("FROM", "TO"))
 
-    p = command("match", _match, "Line the alarm list up with the signal; cuts a clip per alarm.", "out/match")
-    p.add_argument("waterfall")
+    p = command("match", _match, "Give every alarm its signal, and the stream's own events around it.", "out/match")
+    p.add_argument("source", help="a recording (its format is worked out here), or a waterfall that 'decode' wrote")
     p.add_argument("alarms")
+    p.add_argument("--layout", help="a layout.json corrected by hand, instead of working the format out")
+    p.add_argument("--fit", action="store_true", help="fit each channel's distances from the alarms, "
+                   "ignoring what the frames say: for an alarm list in chainage and frames in fibre distance")
     p.add_argument("--before", type=float, default=60.0, help="seconds of signal before each alarm (default 60)")
     p.add_argument("--after", type=float, default=0.0, help="seconds after (default 0: a verdict cannot wait)")
     p.add_argument("--half-m", type=float, default=250.0, help="metres either side of the alarm (default 250)")
@@ -291,7 +301,7 @@ def main(argv=None) -> int:
     p = command("simulate", _simulate, "Run a stand-in controller with made-up signal and alarms.")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
-    p.add_argument("--format", default="wfl1", choices=("wfl1", "f32be", "i16zlib", "json", "jsonb64"))
+    p.add_argument("--format", default="wfl1", choices=("wfl1", "f32be", "i16zlib", "json", "jsonb64", "typed"))
     p.add_argument("--speed", type=float, default=1.0, help="run the clock this many times faster")
     p.add_argument("--tcp", type=int, help="also offer the frames as a byte stream on this port")
     p.add_argument("--udp", metavar="HOST:PORT", help="also send the frames as datagrams to this address")
